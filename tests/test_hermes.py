@@ -476,8 +476,10 @@ def test_the_mcp_catalogue_exposes_the_hermes_group(tmp_path: Path, monkeypatch)
         "hermes_discoveries",
     } <= names
     # FIX-2 added the curve group: 127 tools before it, 134 after.  FIX-3
-    # (U6) added vqubit_pool_reset, for 135.  The count is pinned so that a
-    # group cannot appear or vanish silently.
+    # (U6) added vqubit_pool_reset, for 135.  The second upgrade order added
+    # four: vqubit_mod_mul (U10), microprogram_to_bytecode and
+    # microprogram_from_bytecode (U4) and microprogram_execute (U4), for 139.
+    # The count is pinned so that a group cannot appear or vanish silently.
     assert {
         "curve_create",
         "curve_provenance",
@@ -487,7 +489,7 @@ def test_the_mcp_catalogue_exposes_the_hermes_group(tmp_path: Path, monkeypatch)
         "curve_solve",
         "curve_list",
     } <= names
-    assert len(table) == 135
+    assert len(table) == 139
 
 
 def test_a_tool_call_from_an_agent_is_audited_like_any_other(tmp_path: Path, monkeypatch):

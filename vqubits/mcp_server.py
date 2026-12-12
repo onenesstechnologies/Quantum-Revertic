@@ -416,12 +416,21 @@ class ToolRegistry:
         context: Optional[ToolContext] = None,
         quotas: Optional[QuotaManager] = None,
         audit: Optional[AuditLog] = None,
+        max_sessions: int = 32,
     ) -> None:
         self.context = context if context is not None else ToolContext()
         self.quotas = quotas if quotas is not None else QuotaManager()
         self.audit = audit if audit is not None else AuditLog()
         self.tools: List[Dict[str, Any]] = build_tool_table(self.context)
         self._by_name: Dict[str, Dict[str, Any]] = {t["name"]: t for t in self.tools}
+        #: The per-session contexts (defect D26).  A session is a client that
+        #: sends an ``Mcp-Session-Id``; it gets its own pool, journal, engine
+        #: and counters, so one caller's reset cannot free another caller's
+        #: groups and one caller's checkpoint cannot rewind another's work.
+        #: The cap keeps a public endpoint from turning every request id into
+        #: a resident pool.
+        self._sessions: Dict[str, Dict[str, Any]] = {}
+        self.max_sessions = int(os.environ.get("VQUBIT_MAX_SESSIONS", max_sessions))
         # The Hermes agents call the server's own tools, which means an
         # agent's call is validated against the same schema, counted against
         # the same quota and written to the same audit log as a call from a
@@ -440,6 +449,46 @@ class ToolRegistry:
         )
         self._executor = ThreadPoolExecutor(max_workers=8)
 
+    def session(
+        self, session_id: str = ""
+    ) -> Tuple[ToolContext, Dict[str, Dict[str, Any]]]:
+        """The context and handler table that belong to one session (D26).
+
+        A session's handlers are built from its own ``ToolContext``, which is
+        what makes the isolation real: the handlers close over the context
+        they were built from, so a new context without a new table would
+        still write to the old pool.
+        """
+        key = str(session_id or "")
+        if not key:
+            return self.context, self._by_name
+        entry = self._sessions.get(key)
+        if entry is not None:
+            return entry["context"], entry["tools"]
+        if len(self._sessions) >= self.max_sessions:
+            raise QuotaExceeded(
+                f"the server holds {len(self._sessions)} sessions and the limit "
+                f"is {self.max_sessions}; end one with DELETE /mcp or raise "
+                "VQUBIT_MAX_SESSIONS"
+            )
+        context = ToolContext()
+        table = build_tool_table(context)
+        self._sessions[key] = {
+            "context": context,
+            "tools": {tool["name"]: tool for tool in table},
+        }
+        return (
+            self._sessions[key]["context"],
+            self._sessions[key]["tools"],
+        )
+
+    def end_session(self, session_id: str) -> bool:
+        """Forget a session and every pool it held."""
+        return self._sessions.pop(str(session_id or ""), None) is not None
+
+    def session_count(self) -> int:
+        return len(self._sessions)
+
     def names(self) -> List[str]:
         return [tool["name"] for tool in self.tools]
 
@@ -455,7 +504,12 @@ class ToolRegistry:
             for tool in self.tools
         ]
 
-    def call(self, name: str, arguments: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+    def call(
+        self,
+        name: str,
+        arguments: Optional[Dict[str, Any]] = None,
+        session_id: str = "",
+    ) -> Dict[str, Any]:
         """Run one tool, with every guard applied.
 
         Every call is audited exactly once, whatever its outcome: success,
@@ -464,8 +518,13 @@ class ToolRegistry:
         too -- a timeout is precisely the kind of event the log exists to
         capture, and leaving it out would make the log understate the load
         the server was under.
+
+        ``session_id`` selects the session's own pool and journal (D26).  The
+        empty session is the server's default context, which is the one the
+        Hermes fleet is attached to.
         """
         arguments = dict(arguments or {})
+        context, table = self.session(session_id)
 
         started = time.perf_counter()
         status = "ok"
@@ -475,12 +534,12 @@ class ToolRegistry:
             # tool that does not exist is still a call, and a log that
             # recorded only the successful lookups would understate what the
             # server was asked to do.
-            tool = self._by_name.get(name)
+            tool = table.get(name)
             if tool is None:
                 raise VQubitError(f"no tool named {name!r}")
             self.quotas.check_rate()
             validate_arguments(tool["inputSchema"], arguments)
-            self.quotas.check_units(arguments, self.context.pool.total_units)
+            self.quotas.check_units(arguments, context.pool.total_units)
             result = self._run_with_timeout(tool["handler"], arguments)
             payload = json.dumps(result, default=str)
             if len(payload) > self.quotas.max_result_bytes:
@@ -508,10 +567,11 @@ class ToolRegistry:
             # is the last line of defence: the audit must not replace the
             # outcome of the call it is recording.
             try:
+                detail["session"] = session_id
                 self.audit.record(name, status, time.perf_counter() - started, detail)
             except Exception:  # pragma: no cover -- defensive
                 pass
-        self.context.note_call()
+        context.note_call()
         return result
 
     def _run_with_timeout(
@@ -548,7 +608,9 @@ class MCPServerCore:
         self.initialized = False
         self.session_id = ""
 
-    def handle(self, message: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+    def handle(
+        self, message: Dict[str, Any], session_id: str = ""
+    ) -> Optional[Dict[str, Any]]:
         """Handle one JSON-RPC message; ``None`` for notifications."""
         method = message.get("method")
         message_id = message.get("id")
@@ -570,7 +632,7 @@ class MCPServerCore:
                 result = {"tools": self.registry.describe()}
             elif method == "tools/call":
                 params = message.get("params") or {}
-                result = self._call_tool(params)
+                result = self._call_tool(params, session_id)
             elif method == "resources/list":
                 result = {"resources": []}
             elif method == "prompts/list":
@@ -597,11 +659,13 @@ class MCPServerCore:
             return None
         return {"jsonrpc": "2.0", "id": message_id, "result": result}
 
-    def _call_tool(self, params: Dict[str, Any]) -> Dict[str, Any]:
+    def _call_tool(
+        self, params: Dict[str, Any], session_id: str = ""
+    ) -> Dict[str, Any]:
         name = params.get("name")
         arguments = params.get("arguments") or {}
         try:
-            payload = self.registry.call(str(name), arguments)
+            payload = self.registry.call(str(name), arguments, session_id=session_id)
             text = json.dumps(payload, indent=2, sort_keys=True, default=str)
             return {"content": [{"type": "text", "text": text}], "isError": False}
         except Exception as exc:
@@ -716,6 +780,11 @@ def create_app(
                 "release_with": "vqubit_pool_reset",
             },
             "tools": len(server.registry.tools),
+            "sessions": server.registry.session_count(),
+            "session_scope": (
+                "quota_headroom and storage above describe the default "
+                "session; each Mcp-Session-Id has its own pool and journal"
+            ),
             "audit": server.registry.audit.describe(),
             "storage": server.registry.context.storage.usage(),
             "hermes": server.registry.context.hermes.brief(),
@@ -837,18 +906,23 @@ def create_app(
                 status_code=400,
             )
         headers = {}
-        if not mcp_session_id:
-            server.session_id = server.session_id or f"vqubits-{int(time.time() * 1000)}"
-            headers["Mcp-Session-Id"] = server.session_id
+        session_id = (mcp_session_id or "").strip()
+        if not session_id:
+            # Every request that does not name a session gets a fresh one, so
+            # two clients that both omit the header do not end up sharing a
+            # pool (defect D26).
+            server.session_id = f"vqubits-{int(time.time() * 1000)}-{os.urandom(3).hex()}"
+            session_id = server.session_id
+            headers["Mcp-Session-Id"] = session_id
         if isinstance(body, list):
             responses = [
                 response
-                for response in (server.handle(item) for item in body)
+                for response in (server.handle(item, session_id=session_id) for item in body)
                 if response is not None
             ]
             payload: Any = responses
         else:
-            response = server.handle(body)
+            response = server.handle(body, session_id=session_id)
             payload = response if response is not None else {}
         return JSONResponse(payload, headers=headers)
 
@@ -878,12 +952,25 @@ def create_app(
         )
 
     @app.delete("/mcp")
-    async def mcp_delete(authorization: Optional[str] = Header(default=None)) -> Response:
-        """End a session."""
+    async def mcp_delete(
+        authorization: Optional[str] = Header(default=None),
+        mcp_session_id: Optional[str] = Header(default=None),
+    ) -> Response:
+        """End a session.
+
+        A named session is forgotten, which releases its pool and its journal
+        (defect D26).  The default session has no id of its own, so the call
+        still reports that the request was handled rather than pretending a
+        session it never held was closed.
+        """
         if not _authorized(authorization):
             return JSONResponse({"error": "authentication is required"}, status_code=401)
+        session_id = (mcp_session_id or "").strip()
+        ended = server.registry.end_session(session_id) if session_id else False
         server.session_id = ""
-        return JSONResponse({"ended": True})
+        return JSONResponse(
+            {"ended": True, "session": session_id, "session_released": ended}
+        )
 
     return app
 

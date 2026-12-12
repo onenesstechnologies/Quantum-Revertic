@@ -192,6 +192,19 @@ class Representation:
             f"the {self.kind} representation cannot be materialised densely"
         )
 
+    def permute_basis(self, mapping: Sequence[int]) -> None:
+        """Relabel the computational basis exactly (upgrade U10).
+
+        ``mapping[i]`` is the state that basis state ``i`` is carried to.  It
+        must be a bijection on ``range(2**n)``.  A backend that can only
+        describe some states refuses rather than approximating: a permutation
+        of a basis that the backend does not hold is not a permutation of the
+        state it does hold.
+        """
+        raise UnsupportedOperation(
+            f"the {self.kind} representation cannot permute its basis states"
+        )
+
     def _check_targets(self, targets: Sequence[int], count: Optional[int]) -> List[int]:
         out = list(targets)
         for q in out:
@@ -327,6 +340,23 @@ class DenseState(Representation):
     def to_dense(self) -> np.ndarray:
         return self.amplitudes.copy()
 
+    def permute_basis(self, mapping: Sequence[int]) -> None:
+        """Permute the computational basis exactly (upgrade U10)."""
+        count = 1 << self._n
+        order = np.asarray(list(mapping), dtype=np.int64)
+        if order.shape != (count,):
+            raise ValueError(
+                f"a permutation of {self._n} qubits needs {count} entries, "
+                f"got {order.size}"
+            )
+        if int(order.min()) < 0 or int(order.max()) >= count:
+            raise ValueError("a permutation entry is outside the basis")
+        if len(set(order.tolist())) != count:
+            raise ValueError("the mapping is not a bijection on the basis")
+        out = np.zeros_like(self.amplitudes)
+        out[order] = self.amplitudes
+        self.amplitudes = out
+
 
 class ProductState(Representation):
     """A separable state: one two-vector per qubit.
@@ -398,7 +428,56 @@ class ProductState(Representation):
                     "represent exactly"
                 )
             return
+        if gate == "ccx":
+            a, b, c = self._check_targets(targets, 3)
+            if self._is_basis(a) and self._is_basis(b) and self._is_basis(c):
+                # Three basis-state qubits are three classical bits, and the
+                # Toffoli on classical bits is just an AND.  Accepting this
+                # case is what lets a carry circuit run on a scalable backend
+                # (FIX-6 / upgrade U3); the entangled case below is still
+                # refused rather than approximated.
+                if abs(self.vectors[a, 1]) > 0.5 and abs(self.vectors[b, 1]) > 0.5:
+                    self.vectors[c] = self.vectors[c][::-1].copy()
+                return
+            raise UnsupportedOperation(
+                "a Toffoli whose controls are superposed creates entanglement, "
+                "which the product backend cannot describe exactly; promote "
+                "the group to dense with vqubit_reincarnate(group, 'dense'), "
+                "where ccx is native"
+            )
         raise UnsupportedOperation(f"the product backend does not implement {gate!r}")
+
+    def permute_basis(self, mapping: Sequence[int]) -> None:
+        """Permute the basis of a product register (upgrade U10).
+
+        A product register is one basis state when every qubit is in a
+        computational basis state, and a permutation is then a relabelling of
+        that one state.  Any superposition refuses: the product backend cannot
+        hold the permuted superposition, so it does not pretend to.
+        """
+        count = 1 << self._n
+        order = np.asarray(list(mapping), dtype=np.int64)
+        if order.shape != (count,):
+            raise ValueError(
+                f"a permutation of {self._n} qubits needs {count} entries, "
+                f"got {order.size}"
+            )
+        if not all(self._is_basis(q) for q in range(self._n)):
+            raise UnsupportedOperation(
+                "a basis permutation of a product register needs every qubit "
+                "in a computational basis state; promote the group to dense "
+                "with vqubit_reincarnate(group, 'dense')"
+            )
+        index = 0
+        for q in range(self._n):
+            if abs(self.vectors[q, 1]) > 0.5:
+                index |= 1 << q
+        if not 0 <= int(order[index]) < count:
+            raise ValueError("the permutation entry is outside the basis")
+        target = int(order[index])
+        self.vectors[:] = 0.0
+        for q in range(self._n):
+            self.vectors[q, (target >> q) & 1] = 1.0
 
     def sample(
         self,
@@ -479,6 +558,54 @@ class UniformProductState(Representation):
         """The state of one qubit, including any deviation."""
         return self.overrides.get(qubit, self.vector)
 
+    def _basis_bit(self, qubit: int) -> Optional[int]:
+        """The classical value of one qubit, or ``None`` when superposed."""
+        vector = self._vector_at(qubit)
+        if min(abs(vector[0]), abs(vector[1])) > 1e-12:
+            return None
+        return int(abs(vector[1]) > 0.5)
+
+    def permute_basis(self, mapping: Sequence[int]) -> None:
+        """Permute the basis of a uniform product register (upgrade U10)."""
+        count = 1 << self._n
+        order = np.asarray(list(mapping), dtype=np.int64)
+        if order.shape != (count,):
+            raise ValueError(
+                f"a permutation of {self._n} qubits needs {count} entries, "
+                f"got {order.size}"
+            )
+        bits = [self._basis_bit(q) for q in range(self._n)]
+        if any(bit is None for bit in bits):
+            raise UnsupportedOperation(
+                "a basis permutation of a uniform product register needs every "
+                "qubit in a computational basis state; promote the group to "
+                "dense with vqubit_reincarnate(group, 'dense')"
+            )
+        index = 0
+        for q, bit in enumerate(bits):
+            index |= int(bit) << q
+        target = int(order[index])
+        self.overrides = {}
+        self.vector = np.array(
+            [1.0, 0.0] if not (target >> 0) & 1 else [0.0, 1.0],
+            dtype=np.complex128,
+        )
+        for q in range(1, self._n):
+            self.overrides[q] = np.array(
+                [1.0, 0.0] if not (target >> q) & 1 else [0.0, 1.0],
+                dtype=np.complex128,
+            )
+        if not self.overrides:
+            # A register of one qubit has no overrides to carry the result.
+            return
+        # Fold any override that agrees with the new background back into it.
+        uniform = all(
+            np.allclose(vector, self.vector, atol=1e-12)
+            for vector in self.overrides.values()
+        )
+        if uniform:
+            self.overrides = {}
+
     def apply_gate(
         self,
         gate: str,
@@ -493,6 +620,19 @@ class UniformProductState(Representation):
                 raise ValueError(f"the {gate} gate needs an angle")
             matrix = rotation_matrix(gate, float(params[0]))
         else:
+            if gate == "ccx":
+                a, b, c = self._check_targets(targets, 3)
+                bits = [self._basis_bit(q) for q in (a, b, c)]
+                if any(bit is None for bit in bits):
+                    raise UnsupportedOperation(
+                        "a Toffoli whose controls are superposed creates "
+                        "entanglement, which the uniform product backend cannot "
+                        "describe exactly; promote the group to dense with "
+                        "vqubit_reincarnate(group, 'dense')"
+                    )
+                if bits[0] and bits[1]:
+                    self.overrides[c] = self._vector_at(c)[::-1].copy()
+                return
             raise UnsupportedOperation(
                 f"the uniform product backend does not implement {gate!r}"
             )

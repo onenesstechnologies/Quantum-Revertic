@@ -27,6 +27,7 @@ from __future__ import annotations
 import copy
 import hashlib
 import json
+import struct
 import time
 from dataclasses import dataclass, field
 from typing import Any, Dict, List, Optional, Sequence, Tuple
@@ -40,6 +41,9 @@ __all__ = [
     "Mutation",
     "MicroProgramRegistry",
     "KNOWN_GATES",
+    "BYTECODE_MAGIC",
+    "to_bytecode",
+    "from_bytecode",
 ]
 
 
@@ -84,6 +88,146 @@ def normalise_body(body: Sequence[Dict[str, Any]]) -> List[Dict[str, Any]]:
             item["gate"] = GATE_ALIASES[name]
         resolved.append(item)
     return resolved
+
+
+# ---------------------------------------------------------------------------
+# Bytecode (upgrade U4)
+#
+# A unit that carries a program is only useful if the program can leave the
+# process it was written in.  Before this, a micro-program existed only as a
+# JSON list of dictionaries: there was no serialised form at all, so a program
+# could not be stored, shipped to another session, or compared byte for byte.
+# The encoding below is deliberately small and completely specified:
+#
+#   header    magic "VQB1"  | width (uint32) | instruction count (uint32)
+#   instr     opcode (uint8) | target count (uint8) | targets (uint32 each)
+#             | param count (uint8) | params (float64 each)
+#
+# Every number is big-endian, the opcodes are the indices of KNOWN_GATES, and
+# the decoder rejects anything that is not exactly consumed.  The round trip
+# ``from_bytecode(to_bytecode(body))`` therefore returns the normalised body
+# bit for bit, and ``to_bytecode(from_bytecode(data)) == data`` for every
+# byte string this module produced.
+# ---------------------------------------------------------------------------
+
+#: The magic prefix of a serialised program body.
+BYTECODE_MAGIC = b"VQB1"
+
+#: The opcode of every gate, in the order of :data:`KNOWN_GATES`.
+_OPCODE: Dict[str, int] = {name: index for index, name in enumerate(KNOWN_GATES)}
+_GATE_BY_OPCODE: Dict[int, str] = {index: name for name, index in _OPCODE.items()}
+
+_BYTECODE_HEADER = struct.Struct(">4sII")
+_INSTRUCTION_HEADER = struct.Struct(">BB")
+_TARGET = struct.Struct(">I")
+_PARAM = struct.Struct(">d")
+
+
+def _need(offset: int, size: int, total: int) -> None:
+    if offset + size > total:
+        raise ValueError(
+            f"the bytecode ends inside an instruction: {total - offset} byte(s) "
+            f"left where {size} are required"
+        )
+
+
+def to_bytecode(body: Sequence[Dict[str, Any]], width: int = 0) -> bytes:
+    """Serialise a program body into bytes (upgrade U4).
+
+    The body is normalised first, so ``cnot`` is stored as ``cx`` and reads
+    back as ``cx``: the encoding has one name per gate, not two.  An
+    instruction that carries a key other than ``gate``, ``targets`` or
+    ``params`` is refused rather than silently stripped, because a
+    serialisation that loses a field is not a faithful one.
+    """
+    width = int(width)
+    if width < 0:
+        raise ValueError("the register width cannot be negative")
+    instructions = normalise_body(body)
+    chunks = [_BYTECODE_HEADER.pack(BYTECODE_MAGIC, width, len(instructions))]
+    for index, instruction in enumerate(instructions):
+        extra = sorted(set(instruction) - {"gate", "targets", "params"})
+        if extra:
+            raise ValueError(
+                f"instruction {index} carries the key(s) {extra}, which the "
+                "bytecode has no field for; a body is (gate, targets, params)"
+            )
+        name = str(instruction.get("gate", ""))
+        if name not in _OPCODE:
+            raise ValueError(f"instruction {index} uses the unknown gate {name!r}")
+        targets = [int(target) for target in instruction.get("targets", [])]
+        params = [float(param) for param in instruction.get("params", [])]
+        if len(targets) > 255:
+            raise ValueError(f"instruction {index} addresses {len(targets)} targets")
+        if len(params) > 255:
+            raise ValueError(f"instruction {index} carries {len(params)} parameters")
+        chunks.append(_INSTRUCTION_HEADER.pack(_OPCODE[name], len(targets)))
+        for target in targets:
+            if not 0 <= target <= 0xFFFFFFFF:
+                raise ValueError(
+                    f"instruction {index} targets {target}, which does not fit "
+                    "in a uint32"
+                )
+            chunks.append(_TARGET.pack(target))
+        chunks.append(bytes([len(params)]))
+        for param in params:
+            chunks.append(_PARAM.pack(param))
+    return b"".join(chunks)
+
+def from_bytecode(data: bytes) -> Tuple[List[Dict[str, Any]], int]:
+    """Read a program body back out of bytes (upgrade U4).
+
+    The inverse of :func:`to_bytecode`.  Returns ``(body, width)``.  Trailing
+    bytes are refused: a decoder that ignores them cannot tell a valid program
+    from a valid program with something appended, and that difference matters
+    when the digest of the byte string is the provenance.
+    """
+    raw = memoryview(bytes(data))
+    total = len(raw)
+    if total < _BYTECODE_HEADER.size:
+        raise ValueError(
+            f"a bytecode program needs at least {_BYTECODE_HEADER.size} bytes, "
+            f"got {total}"
+        )
+    magic, width, count = _BYTECODE_HEADER.unpack_from(raw, 0)
+    if magic != BYTECODE_MAGIC:
+        raise ValueError(
+            f"the magic is {bytes(magic)!r}, not {BYTECODE_MAGIC!r}; this is not "
+            "a Quantum Revertic program body"
+        )
+    offset = _BYTECODE_HEADER.size
+    body: List[Dict[str, Any]] = []
+    for index in range(count):
+        _need(offset, _INSTRUCTION_HEADER.size, total)
+        opcode, target_count = _INSTRUCTION_HEADER.unpack_from(raw, offset)
+        offset += _INSTRUCTION_HEADER.size
+        name = _GATE_BY_OPCODE.get(opcode)
+        if name is None:
+            raise ValueError(f"instruction {index} has the unknown opcode {opcode}")
+        targets: List[int] = []
+        for _ in range(target_count):
+            _need(offset, _TARGET.size, total)
+            targets.append(int(_TARGET.unpack_from(raw, offset)[0]))
+            offset += _TARGET.size
+        _need(offset, 1, total)
+        param_count = int(raw[offset])
+        offset += 1
+        params: List[float] = []
+        for _ in range(param_count):
+            _need(offset, _PARAM.size, total)
+            params.append(float(_PARAM.unpack_from(raw, offset)[0]))
+            offset += _PARAM.size
+        instruction: Dict[str, Any] = {"gate": name, "targets": targets}
+        if params:
+            instruction["params"] = params
+        body.append(instruction)
+    if offset != total:
+        raise ValueError(
+            f"{total - offset} trailing byte(s) after {count} instruction(s)"
+        )
+    return body, int(width)
+
+
 
 
 @dataclass
@@ -169,6 +313,15 @@ class MicroProgram:
                 if version.version == self.current_version:
                     return normalise_body(version.body)
         return normalise_body(self.body)
+
+    def bytecode(self, width: int = 0) -> bytes:
+        """The program's serialised form (upgrade U4).
+
+        The body used is :meth:`effective_body`, so a program that was
+        instantiated from a template serialises the whole instruction
+        sequence rather than the (possibly empty) local diff.
+        """
+        return to_bytecode(self.effective_body(), width)
 
     def describe(self) -> Dict[str, Any]:
         return {

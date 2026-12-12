@@ -61,7 +61,7 @@ that compresses, dramatically; for arbitrary states, not at all.
 
 from __future__ import annotations
 
-__version__ = "0.2.0"
+__version__ = "0.2.1"
 __license__ = "MIT"
 
 from .errors import (

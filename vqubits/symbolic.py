@@ -403,6 +403,25 @@ def simplify(expr: Expr) -> Expr:
                 return Expr("exp", (a,))
         return Expr("exp", (a,))
 
+    if expr.op == "mod":
+        value, modulus = args
+        # mod(mod(x, p), p) is mod(x, p): the inner reduction already made the
+        # value smaller than p, so the outer one cannot change it (defect D28).
+        if value.op == "mod" and value.args[1] == modulus:
+            return simplify(Expr("mod", (value.args[0], modulus)))
+        if modulus.is_const and modulus.value == 0:
+            return Expr("mod", (value, modulus))
+        if value.is_const and modulus.is_const:
+            # Integer residues stay integers: a 256-bit modulus does not
+            # survive a trip through float, and neither does a residue.
+            if isinstance(value.value, int) and isinstance(modulus.value, int):
+                return const(value.value % modulus.value)
+            try:
+                return const(float(value.value) % float(modulus.value))
+            except (ValueError, ZeroDivisionError, OverflowError):
+                return Expr("mod", (value, modulus))
+        return Expr("mod", (value, modulus))
+
     if expr.op in ("sin", "cos", "log", "sqrt"):
         (a,) = args
         if a.is_const:
@@ -441,9 +460,16 @@ def prove_equal(a: Expr, b: Expr) -> bool:
     """True only when ``a - b`` provably vanishes.
 
     This is the *proof* helper: it never returns ``True`` on numerical
-    evidence alone.
+    evidence alone.  Two expressions whose canonical forms are identical are
+    identical, which is checked first; the difference test is the fallback
+    for the cases the canonicaliser cannot reduce to a common form (for
+    instance a modular expression, which is not a polynomial).
     """
-    return is_zero(sub(a, b))
+    canonical_a = simplify(a)
+    canonical_b = simplify(b)
+    if canonical_a == canonical_b:
+        return True
+    return is_zero(sub(canonical_a, canonical_b))
 
 
 def check_equal(

@@ -195,8 +195,21 @@ def build_tool_table(context: ToolContext) -> List[Dict[str, Any]]:
             "group": group.name,
             "count": count,
             "kind": kind,
+            # The old payload reported the pool-wide counters under names that
+            # read like this group's (defect D31): ``count: 4`` beside
+            # ``logical_units: 76`` invited the reading that the allocation
+            # had 76 units.  Both numbers are reported, and each is labelled
+            # with the scope it belongs to.
+            "group_logical_units": group.length,
+            "group_state_description_bytes": group.representation.memory_bytes(),
             "logical_units": context.pool.total_units,
             "state_description_bytes": context.pool.state_description_bytes(),
+            "counter_scope": {
+                "group_logical_units": "this allocation",
+                "group_state_description_bytes": "this allocation",
+                "logical_units": "every group in this session's pool",
+                "state_description_bytes": "every group in this session's pool",
+            },
         }
 
     @tool(
@@ -577,6 +590,12 @@ def build_tool_table(context: ToolContext) -> List[Dict[str, Any]]:
             "correction": outcome.correction,
             "receiver_bit": outcome.receiver_bit,
             "expected_bit": outcome.expected_bit,
+            # The engine computed the overlap between the state that was sent
+            # and the state that arrived, and the payload used to drop it
+            # (defect D30); a teleport that reports only bits cannot tell a
+            # state transfer from a lucky coin flip.
+            "fidelity": outcome.fidelity,
+            "verified": bool(outcome.fidelity >= 1.0 - 1e-9),
             "success": outcome.success,
         }
 
@@ -620,6 +639,42 @@ def build_tool_table(context: ToolContext) -> List[Dict[str, Any]]:
             target, source, ancillas, context.pool.qubit(int(carry)) if carry is not None else None
         )
         return {"engine": context.engine.stats()}
+
+    @tool(
+        "vqubit_mod_mul",
+        "gate",
+        "Multiply a register by a constant modulo a modulus, reversibly "
+        "(upgrade U10).  x -> multiplier*x mod modulus is a bijection on the "
+        "residues when the multiplier is invertible, so the operation has an "
+        "exact inverse and the journal can undo it.  register[0] is the least "
+        "significant bit.  Every unit must stay in a computational basis "
+        "state, or the group must be dense.",
+        {
+            "targets": {"type": "array", "items": {"type": "integer", "minimum": 0}},
+            "multiplier": {"type": "integer", "minimum": 1},
+            "modulus": {"type": "integer", "minimum": 2},
+        },
+        ["targets", "multiplier", "modulus"],
+    )
+    def vqubit_mod_mul(arguments: Dict[str, Any]) -> Dict[str, Any]:
+        raw = arguments.get("targets")
+        if not isinstance(raw, list):
+            raise VQubitError(
+                "targets must be a list of integer addresses, least significant "
+                "bit first"
+            )
+        register = [context.pool.qubit(int(target)) for target in raw]
+        multiplier = int(arguments.get("multiplier", 1))
+        modulus = int(arguments.get("modulus", 2))
+        width = context.engine.mod_mul(register, multiplier, modulus)
+        return {
+            "register": [int(target) for target in raw],
+            "width": width,
+            "multiplier": multiplier,
+            "modulus": modulus,
+            "inverse_multiplier": pow(multiplier, -1, modulus),
+            "engine": context.engine.stats(),
+        }
 
     @tool(
         "vqubit_ghz",

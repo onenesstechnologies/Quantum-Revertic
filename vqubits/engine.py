@@ -319,6 +319,93 @@ class VQEngine:
         )
         return group.length
 
+    def mod_mul(
+        self,
+        register: Sequence[VQubit],
+        multiplier: int,
+        modulus: int,
+    ) -> int:
+        """Multiply a register by a constant modulo ``modulus`` (upgrade U10).
+
+        The map ``x -> multiplier * x mod modulus`` is a bijection on the
+        residues exactly when ``multiplier`` is invertible modulo ``modulus``,
+        so the operation is reversible and its inverse is multiplication by
+        the modular inverse.  The residues outside ``[0, modulus)`` are left
+        where they are, which keeps the map a bijection on the whole register.
+
+        ``register[0]`` is the least significant bit of the integer being
+        multiplied.  The backend must be able to permute its computational
+        basis exactly: dense always can, and a product register can while
+        every unit is in a basis state.  Anything else is refused rather than
+        approximated.
+
+        Returns the number of logical units the operation addressed.
+        """
+        qubits = list(register)
+        if not qubits:
+            raise ValueError("mod_mul needs a register of at least one unit")
+        width = len(qubits)
+        modulus = int(modulus)
+        multiplier = int(multiplier)
+        if modulus < 2:
+            raise ValueError("the modulus must be at least 2")
+        if modulus > (1 << width):
+            raise ValueError(
+                f"a register of {width} bit(s) cannot hold residues modulo "
+                f"{modulus}"
+            )
+        if not 0 < multiplier < modulus:
+            raise ValueError(
+                f"the multiplier must lie in [1, {modulus - 1}], got {multiplier}"
+            )
+        if math.gcd(multiplier, modulus) != 1:
+            raise ValueError(
+                f"{multiplier} is not invertible modulo {modulus}, so "
+                "x -> multiplier*x would not be a bijection and could not be "
+                "undone"
+            )
+        located = self._locate(qubits)
+        groups = {id(group) for group, _ in located}
+        if len(groups) != 1:
+            raise RepresentationMismatch(
+                "the units of one modular multiplication must share a "
+                "representation; fuse the groups first"
+            )
+        group, _ = located[0]
+        slots = [slot for _, slot in located]
+        count = 1 << width
+        forward = list(range(count))
+        for x in range(modulus):
+            forward[x] = (multiplier * x) % modulus
+        group.representation.permute_basis(forward)
+
+        inverse_multiplier = pow(multiplier, -1, modulus)
+        backward = list(range(count))
+        for x in range(modulus):
+            backward[x] = (inverse_multiplier * x) % modulus
+
+        def undo() -> None:
+            group.representation.permute_basis(backward)
+
+        self.gates_applied += 1
+        self.gate_width_ops += width
+        self.units_touched += width
+        self.trail.append(
+            GateRecord(
+                label=f"mod_mul {slots} x{multiplier} mod {modulus}",
+                undo=undo,
+                meta={
+                    "gate": "mod_mul",
+                    "group": group.name,
+                    "slots": slots,
+                    "multiplier": multiplier,
+                    "modulus": modulus,
+                    "inverse_multiplier": inverse_multiplier,
+                },
+            )
+        )
+        return width
+
     def h(self, qubit: VQubit) -> "VQEngine":
         return self.apply("h", [qubit])
 

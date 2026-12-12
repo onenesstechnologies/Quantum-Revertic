@@ -51,6 +51,14 @@ __all__ = [
 
 
 #: The migrations the engine knows how to perform.
+#:
+#: Every compressed backend can be promoted back to dense as well as built
+#: from it (FIX-5).  The six one-way entries were a real limitation: a group
+#: that had been reincarnated into a product register could never be
+#: promoted again, so a gate that the compressed backend refuses could not be
+#: run at all.  The two family backends (GHZ, Bell pairs) are deliberately
+#: *not* listed: a family describes many states at once, so materialising one
+#: member is not a faithful migration and is refused rather than faked.
 _MIGRATIONS: Dict[Tuple[str, str], str] = {
     ("dense", "product"): "dense_to_product",
     ("dense", "uniform_product"): "dense_to_uniform_product",
@@ -58,6 +66,12 @@ _MIGRATIONS: Dict[Tuple[str, str], str] = {
     ("dense", "bell_pair_family"): "dense_to_bell_pair_family",
     ("dense", "stabilizer"): "dense_to_stabilizer",
     ("dense", "symbolic"): "dense_to_symbolic",
+    ("product", "dense"): "product_to_dense",
+    ("product", "uniform_product"): "product_to_uniform_product",
+    ("uniform_product", "dense"): "uniform_product_to_dense",
+    ("uniform_product", "product"): "uniform_product_to_product",
+    ("stabilizer", "dense"): "stabilizer_to_dense",
+    ("symbolic", "dense"): "symbolic_to_dense",
 }
 
 
@@ -259,19 +273,66 @@ def _dense_to_symbolic(dense: DenseState) -> Representation:
     return symbolic
 
 
-def _convert(dense: DenseState, target: str) -> Representation:
+def _product_to_uniform(product: ProductState) -> UniformProductState:
+    """Every product state is a uniform product state with deviations."""
+    uniform = UniformProductState(product.n)
+    uniform.vector = product.vectors[0].copy()
+    for qubit in range(product.n):
+        if not np.allclose(product.vectors[qubit], uniform.vector, atol=1e-12):
+            uniform.overrides[qubit] = product.vectors[qubit].copy()
+    return uniform
+
+
+def _uniform_to_product(uniform: UniformProductState) -> ProductState:
+    product = ProductState(uniform.n)
+    for qubit in range(uniform.n):
+        product.vectors[qubit] = uniform._vector_at(qubit).copy()
+    return product
+
+
+def _to_dense(source: Representation) -> DenseState:
+    """Promote any backend that has a state vector back to dense (FIX-5)."""
+    vector = _materialise(source)
+    if vector is None:
+        raise UnsupportedOperation(
+            f"the {source.kind!r} representation has no state vector that can be "
+            "materialised, so there is nothing to verify a dense description "
+            "against"
+        )
+    dense = DenseState(source.n)
+    amplitudes = np.asarray(vector, dtype=np.complex128).reshape(-1)
+    if amplitudes.shape != (1 << source.n,):
+        raise UnsupportedOperation(
+            f"the materialised description has {amplitudes.size} amplitude(s), "
+            f"but {source.n} qubits need {1 << source.n}"
+        )
+    dense.amplitudes = amplitudes
+    return dense
+
+
+def _convert(source: Representation, target: str) -> Representation:
+    if target == "dense" and not isinstance(source, DenseState):
+        return _to_dense(source)
+    if isinstance(source, ProductState) and target == "uniform_product":
+        return _product_to_uniform(source)
+    if isinstance(source, UniformProductState) and target == "product":
+        return _uniform_to_product(source)
+    if not isinstance(source, DenseState):
+        raise UnsupportedOperation(
+            f"there is no migration from {source.kind!r} to {target!r}"
+        )
     if target == "product":
-        return _dense_to_product(dense)
+        return _dense_to_product(source)
     if target == "uniform_product":
-        return _dense_to_uniform(dense)
+        return _dense_to_uniform(source)
     if target == "ghz_family":
-        return _dense_to_ghz(dense)
+        return _dense_to_ghz(source)
     if target == "bell_pair_family":
-        return _dense_to_bell(dense)
+        return _dense_to_bell(source)
     if target == "stabilizer":
-        return _dense_to_stabilizer(dense)
+        return _dense_to_stabilizer(source)
     if target == "symbolic":
-        return _dense_to_symbolic(dense)
+        return _dense_to_symbolic(source)
     raise UnsupportedOperation(f"there is no migration to {target!r}")
 
 
@@ -326,28 +387,28 @@ def reincarnate(
     representation is replaced, and only after the replacement has been
     proven to describe the same mathematics.
     """
-    if not isinstance(group.representation, DenseState):
-        raise UnsupportedOperation(
-            "reincarnation starts from the dense representation, which is the "
-            "one that can describe every state; the current representation is "
-            f"{group.representation.kind!r}"
-        )
-    key = (group.representation.kind, target)
+    source = group.representation
+    key = (source.kind, target)
     if key not in _MIGRATIONS:
+        if source.kind == target:
+            raise UnsupportedOperation(
+                f"the group is already in the {target!r} representation"
+            )
+        available = ", ".join(sorted(f"{a}->{b}" for a, b in _MIGRATIONS))
         raise UnsupportedOperation(
-            f"there is no migration from {key[0]!r} to {target!r}"
+            f"there is no migration from {key[0]!r} to {target!r}; the engine "
+            f"can perform: {available}"
         )
-    dense = group.representation
-    digest_before = state_digest(dense)
-    converted = _convert(dense, target)
-    faithful, error = verify_faithful(dense, converted)
+    digest_before = state_digest(source)
+    converted = _convert(source, target)
+    faithful, error = verify_faithful(source, converted)
     record = ReincarnationRecord(
         identifier=f"reincarnation-{int(time.time() * 1000)}",
         created=time.time(),
         group=group.name,
         group_start=group.start,
         group_length=group.length,
-        from_kind=dense.kind,
+        from_kind=source.kind,
         to_kind=converted.kind,
         faithful=faithful,
         verified=faithful,
@@ -357,7 +418,7 @@ def reincarnate(
         detail={
             "migration": _MIGRATIONS[key],
             "discrepancy": error,
-            "memory_before": dense.memory_bytes(),
+            "memory_before": source.memory_bytes(),
             "memory_after": converted.memory_bytes(),
         },
     )

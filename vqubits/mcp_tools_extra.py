@@ -149,6 +149,7 @@ def extend_table(tool, tools: List[Dict[str, Any]], context: Any) -> None:
         expression = sym.parse(_str(arguments, "text"))
         return {
             "expression": repr(expression),
+            "text": sym.to_text(expression),
             "variables": expression.variables(),
             "node_count": expression.node_count(),
         }
@@ -165,6 +166,11 @@ def extend_table(tool, tools: List[Dict[str, Any]], context: Any) -> None:
         simplified = sym.simplify(sym.parse(_str(arguments, "text")))
         return {
             "simplified": repr(simplified),
+            # ``repr`` is a structural dump that the parser cannot read back;
+            # the tool answered only in that form, so a caller could not feed
+            # a simplification into the next call (defect D29).  ``text`` is
+            # the language the parser accepts.
+            "text": sym.to_text(simplified),
             "node_count": simplified.node_count(),
         }
 
@@ -890,6 +896,135 @@ def extend_table(tool, tools: List[Dict[str, Any]], context: Any) -> None:
         return context.programs.validate(
             arguments.get("body", []), _int(arguments, "width", 0)
         )
+    @tool(
+        "microprogram_to_bytecode",
+        "microprogram",
+        "Serialise a program body into bytes (upgrade U4).  The encoding is "
+        "specified, the gate names are normalised, and the byte string has a "
+        "digest, so a program can leave the process it was written in.",
+        {
+            "body": {"type": "array"},
+            "width": {"type": "integer", "minimum": 0},
+        },
+        ["body"],
+    )
+    def microprogram_to_bytecode(arguments: Dict[str, Any]) -> Dict[str, Any]:
+        import hashlib
+
+        from .microprogram import from_bytecode, to_bytecode
+
+        body = arguments.get("body", [])
+        width = _int(arguments, "width", 0)
+        report = context.programs.validate(body, width)
+        if not report["valid"]:
+            return {"encoded": False, "problems": report["problems"]}
+        data = to_bytecode(body, width)
+        decoded, decoded_width = from_bytecode(data)
+        return {
+            "encoded": True,
+            "bytes": len(data),
+            "hex": data.hex(),
+            "sha256": hashlib.sha256(data).hexdigest(),
+            "width": width,
+            "instructions": len(body),
+            "round_trip_exact": to_bytecode(decoded, decoded_width) == data,
+            "decoded": decoded,
+        }
+
+    @tool(
+        "microprogram_from_bytecode",
+        "microprogram",
+        "Read a program body back out of bytes (upgrade U4).  Trailing bytes "
+        "are refused, so the digest of a byte string identifies exactly one "
+        "instruction sequence.",
+        {"hex": {"type": "string"}, "width": {"type": "integer", "minimum": 0}},
+        ["hex"],
+    )
+    def microprogram_from_bytecode(arguments: Dict[str, Any]) -> Dict[str, Any]:
+        import hashlib
+
+        from .microprogram import from_bytecode, to_bytecode
+
+        text = _str(arguments, "hex").strip()
+        if text.startswith("0x"):
+            text = text[2:]
+        try:
+            data = bytes.fromhex(text)
+        except ValueError as exc:
+            raise ValueError(f"the hex string is not bytes: {exc}")
+        body, width = from_bytecode(data)
+        report = context.programs.validate(body, width)
+        return {
+            "decoded": True,
+            "body": body,
+            "width": width,
+            "instructions": len(body),
+            "bytes": len(data),
+            "sha256": hashlib.sha256(data).hexdigest(),
+            "round_trip_exact": to_bytecode(body, width) == data,
+            "valid": report["valid"],
+            "problems": report["problems"],
+        }
+
+
+
+    @tool(
+        "microprogram_execute",
+        "microprogram",
+        "Run a program body on a fresh dense register and report what it did "
+        "(upgrade U4).  A unit that can hold a program but cannot run one is a "
+        "filing cabinet, not a computer.",
+        {
+            "body": {"type": "array"},
+            "width": {"type": "integer", "minimum": 1},
+            "group": {"type": "string"},
+            "template": {"type": "string"},
+        },
+        ["width"],
+    )
+    def microprogram_execute(arguments: Dict[str, Any]) -> Dict[str, Any]:
+        from .microprogram import normalise_body
+
+        width = _int(arguments, "width", 1)
+        template = _str(arguments, "template")
+        if template:
+            if template not in context.programs.templates:
+                raise ValueError(f"no template named {template!r}")
+            body = context.programs.templates[template].body
+        else:
+            body = arguments.get("body", [])
+        report = context.programs.validate(body, width)
+        if not report["valid"]:
+            return {"executed": False, "problems": report["problems"]}
+        group = context.pool.allocate(
+            width, "dense", _str(arguments, "group", "") or "program"
+        )
+        measured: List[int] = []
+        for instruction in normalise_body(body):
+            gate = str(instruction.get("gate", ""))
+            targets = [
+                group.start + int(target)
+                for target in instruction.get("targets", [])
+            ]
+            params = [float(param) for param in instruction.get("params", [])]
+            qubits = [context.pool.qubit(target) for target in targets]
+            if gate == "measure":
+                measured.append(context.engine.measure(qubits[0]))
+            else:
+                context.engine.apply(gate, qubits, params)
+        return {
+            "executed": True,
+            "group": group.name,
+            "group_start": group.start,
+            "width": width,
+            "instructions": len(body),
+            "measured_bits": measured,
+            "probability_of_one": [
+                context.engine.probability_detail(context.pool.qubit(group.start + index))
+                for index in range(width)
+            ],
+            "engine": context.engine.stats(),
+        }
 
     @tool(
         "microprogram_mutate",
@@ -1663,6 +1798,11 @@ def extend_table(tool, tools: List[Dict[str, Any]], context: Any) -> None:
             "version": __version__,
             "tools": len(tools),
             "groups": sorted({t["group"] for t in tools}),
+            # The catalogue is part of what a caller can see: a tool that
+            # cannot list the tools cannot audit which capabilities exist,
+            # so a fleet had no way to check what it was offered against what
+            # the server claimed (defect D32).
+            "tool_names": sorted(t["name"] for t in tools),
         }
 
     @tool(

@@ -98,6 +98,16 @@ AGENT_TOOL_ALLOWLIST: Tuple[str, ...] = (
     "algebra_",
     "reconstruct_",
     "vqubit_",
+    # A unit that can hold a program but cannot be given one is not
+    # self-reprogramming, so the serialisation and execution tools are
+    # granted (upgrade U4).  The mutating registry calls are still guarded by
+    # their own validation, and the deny list below keeps the tools that
+    # rewrite shared state out of reach.
+    "microprogram_to_bytecode",
+    "microprogram_from_bytecode",
+    "microprogram_execute",
+    "microprogram_validate",
+    "microprogram_accounting",
     "fusion_equations",
     "fusion_ledger",
     "evolution_gates",
