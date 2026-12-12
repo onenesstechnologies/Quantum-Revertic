@@ -343,25 +343,45 @@ def build_tool_table(context: ToolContext) -> List[Dict[str, Any]]:
         Returns either a list of addresses or ``("whole", group)``.  The
         schema used to accept only a list of integers, so a whole-register
         gate on a million-unit family had no expressible form at all.
+
+        When a ``group`` is named, the group is resolved first -- an unknown
+        name is an error, never a silent fall-through to a global address --
+        and integer targets are then read as *slots inside that group*,
+        which is what "apply this to unit 3 of group g" can only mean.
         """
         raw = arguments.get("targets")
         named = str(arguments.get("group") or "").strip()
+        group = _group_target(named) if named else None
+
+        def _slots(values: List[int]) -> List[int]:
+            if group is None:
+                return [int(value) for value in values]
+            resolved: List[int] = []
+            for slot in values:
+                slot = int(slot)
+                if not 0 <= slot < group.length:
+                    raise ValueError(
+                        f"the slot {slot} is outside the group {group.name!r}, "
+                        f"which holds {group.length} units; when a group is "
+                        "named, integer targets are group-local slots"
+                    )
+                resolved.append(group.start + slot)
+            return resolved
+
         if isinstance(raw, str):
             text = raw.strip()
             lowered = text.lower().replace(" ", "")
             if lowered == "all":
+                if group is not None:
+                    return ("whole", group)
                 groups = context.pool.groups
-                if named:
-                    group = _group_target(named)
-                elif len(groups) == 1:
-                    group = groups[0]
-                else:
-                    raise ValueError(
-                        '"all" needs a group when the pool holds more than '
-                        f'one group ({len(groups)} are allocated); pass '
-                        'group: <name>'
-                    )
-                return ("whole", group)
+                if len(groups) == 1:
+                    return ("whole", groups[0])
+                raise ValueError(
+                    '"all" needs a group when the pool holds more than '
+                    f'one group ({len(groups)} are allocated); pass '
+                    'group: <name>'
+                )
             if lowered.startswith("range(") and lowered.endswith(")"):
                 body = lowered[len("range("):-1]
                 parts = [p for p in body.split(",") if p]
@@ -375,13 +395,13 @@ def build_tool_table(context: ToolContext) -> List[Dict[str, Any]]:
                     raise ValueError(
                         f"the range {text!r} is empty; b must exceed a"
                     )
-                return list(range(start, stop))
+                return _slots(list(range(start, stop)))
             raise ValueError(
                 f'the targets string {text!r} is not understood; use "all" '
                 'or "range(a,b)" or a list of addresses'
             )
         if isinstance(raw, list):
-            return [int(t) for t in raw]
+            return _slots([int(t) for t in raw])
         raise ValueError(
             "targets must be a list of addresses, \"all\" or \"range(a,b)\""
         )

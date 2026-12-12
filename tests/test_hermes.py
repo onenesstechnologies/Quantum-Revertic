@@ -489,7 +489,7 @@ def test_the_mcp_catalogue_exposes_the_hermes_group(tmp_path: Path, monkeypatch)
         "curve_solve",
         "curve_list",
     } <= names
-    assert len(table) == 139
+    assert len(table) == 146
 
 
 def test_a_tool_call_from_an_agent_is_audited_like_any_other(tmp_path: Path, monkeypatch):

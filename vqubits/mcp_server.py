@@ -90,7 +90,9 @@ __all__ = [
 #: The MCP protocol revision this server implements.
 PROTOCOL_VERSION = "2024-11-05"
 
-SERVER_INFO = {"name": "quantum-revertic-vqubits", "version": "0.2.0"}
+from . import __version__ as _package_version
+
+SERVER_INFO = {"name": "quantum-revertic-vqubits", "version": _package_version}
 
 
 # ---------------------------------------------------------------------------
@@ -241,6 +243,14 @@ class QuotaManager:
         )
         self.max_seconds_per_call = float(
             os.environ.get("VQUBIT_MAX_SECONDS_PER_CALL", self.max_seconds_per_call)
+        )
+        # The refusal for an exhausted rate quota names this variable, and it
+        # used to name it without reading it (defect D34): a deployment could
+        # set it, get no effect, and be told to set it again.
+        self.max_calls_per_minute = int(
+            os.environ.get(
+                "VQUBIT_MAX_CALLS_PER_MINUTE", self.max_calls_per_minute
+            )
         )
 
     def check_rate(self) -> None:

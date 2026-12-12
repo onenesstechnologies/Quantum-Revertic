@@ -2075,6 +2075,408 @@ def extend_table(tool, tools: List[Dict[str, Any]], context: Any) -> None:
             ),
         }
 
+    @tool(
+        "curve_ladder",
+        "curve",
+        "The challenge ladder: prime-order curves at 40, 44, 48, 56 and 64 "
+        "bits, plus secp256k1.  Every order is proved by Hasse uniqueness "
+        "and every entry carries its provenance block, so a rung is a "
+        "fixture rather than a hope.",
+        {"bits": {"type": "integer", "minimum": 12}},
+        [],
+    )
+    def curve_ladder(arguments: Dict[str, Any]) -> Dict[str, Any]:
+        return _curve_layer.challenge_ladder(_maybe_int(arguments, "bits"))
+
+    @tool(
+        "curve_symmetry",
+        "curve",
+        "Discover a curve's automorphism structure from its coefficients "
+        "alone: the negation map, the cube-root-of-unity endomorphism at "
+        "j = 0 (or the i endomorphism at j = 1728), its eigenvalue, the GLV "
+        "decomposition, and the measured effect of the negation fold on a "
+        "rho walk.  Structure is discovered, not supplied.",
+        {
+            "p": {"type": "integer", "minimum": 3},
+            "a": {"type": "integer"},
+            "b": {"type": "integer"},
+            "order": {"type": "integer"},
+            "trials": {"type": "integer", "minimum": 0},
+            "seed": {"type": "integer"},
+        },
+        ["p"],
+    )
+    def curve_symmetry(arguments: Dict[str, Any]) -> Dict[str, Any]:
+        return _curve_layer.symmetry(
+            _int(arguments, "p", 0),
+            _maybe_int(arguments, "a") or 0,
+            _maybe_int(arguments, "b") or 0,
+            _maybe_int(arguments, "order"),
+            _int(arguments, "trials", 2),
+            seed=_int(arguments, "seed", 0),
+        )
+
+    @tool(
+        "curve_twist",
+        "curve",
+        "The quadratic twist of a curve, with its order (2p + 2 - #E) "
+        "checked against the group law, and a verdict on whether a solve "
+        "there would measure the curve or the factorisation.",
+        {
+            "p": {"type": "integer", "minimum": 3},
+            "a": {"type": "integer"},
+            "b": {"type": "integer"},
+            "order": {"type": "integer"},
+        },
+        ["p"],
+    )
+    def curve_twist(arguments: Dict[str, Any]) -> Dict[str, Any]:
+        return _curve_layer.twist(
+            _int(arguments, "p", 0),
+            _maybe_int(arguments, "a") or 0,
+            _maybe_int(arguments, "b") or 0,
+            _maybe_int(arguments, "order"),
+        )
+
+    @tool(
+        "curve_rho",
+        "curve",
+        "One Pollard rho walk on a curve, with or without the negation "
+        "fold, returning the verified scalar when the collision solves the "
+        "logarithm.  This is the baseline instrument the bar names.",
+        {
+            "p": {"type": "integer", "minimum": 3},
+            "a": {"type": "integer"},
+            "b": {"type": "integer"},
+            "G": {"type": "array", "items": {"type": "integer"}},
+            "Q": {"type": "array", "items": {"type": "integer"}},
+            "order": {"type": "integer"},
+            "fold": {"type": "boolean"},
+            "cap": {"type": "integer", "minimum": 2},
+            "seed": {"type": "integer"},
+        },
+        ["p", "G", "Q"],
+    )
+    def curve_rho(arguments: Dict[str, Any]) -> Dict[str, Any]:
+        from .curves import WeierstrassCurve
+
+        curve = WeierstrassCurve(
+            _int(arguments, "p", 0),
+            _maybe_int(arguments, "a") or 0,
+            _maybe_int(arguments, "b") or 0,
+        )
+        generator = _curve_layer.parse_point(arguments.get("G"), curve)
+        target = _curve_layer.parse_point(arguments.get("Q"), curve)
+        order = _maybe_int(arguments, "order")
+        if order is None:
+            order = _curve_layer.provenance(
+                curve.p, curve.a, curve.b
+            )["order"]
+        return _curve_layer.rho_walk(
+            curve,
+            generator,
+            target,
+            order,
+            fold=bool(arguments.get("fold", False)),
+            cap=_maybe_int(arguments, "cap") or (1 << 22),
+            seed=_int(arguments, "seed", 0),
+        )
+
+    def _named_group(name: str):
+        matches = [g for g in context.pool.groups if g.name == name]
+        if not matches:
+            raise ValueError(
+                f"no group named {name!r}; the pool holds "
+                f"{[g.name for g in context.pool.groups][:12]}"
+            )
+        if len(matches) > 1:
+            raise ValueError(f"the name {name!r} is shared by {len(matches)} groups")
+        return matches[0]
+
+    @tool(
+        "family_overlap",
+        "fusion",
+        "The exact inner product <phi|psi> of two family-backed registers, "
+        "computed from their amplitudes and cross-checked against a dense "
+        "materialisation.  The label says exact only when the amplitudes "
+        "are exact.",
+        {
+            "group_a": {"type": "string"},
+            "group_b": {"type": "string"},
+            "max_qubits": {"type": "integer", "minimum": 1},
+        },
+        ["group_a", "group_b"],
+    )
+    def family_overlap(arguments: Dict[str, Any]) -> Dict[str, Any]:
+        limit = _maybe_int(arguments, "max_qubits") or 12
+        first = _named_group(_str(arguments, "group_a"))
+        second = _named_group(_str(arguments, "group_b"))
+        if first.length != second.length:
+            raise ValueError(
+                f"the registers differ in width ({first.length} and "
+                f"{second.length}); an inner product needs one basis"
+            )
+        if first.length > limit:
+            raise ValueError(
+                f"{first.length} qubits is above the exact-overlap limit of "
+                f"{limit}: 2^{first.length} amplitudes would be materialised"
+            )
+        amplitude_a = []
+        amplitude_b = []
+        for index in range(1 << first.length):
+            left = first.representation.amplitude_at(index)
+            right = second.representation.amplitude_at(index)
+            if left is None or right is None:
+                raise ValueError(
+                    "one of the registers does not expose exact amplitudes, "
+                    "so the overlap cannot be labelled exact"
+                )
+            amplitude_a.append(complex(left))
+            amplitude_b.append(complex(right))
+        inner = sum(
+            left.conjugate() * right
+            for left, right in zip(amplitude_a, amplitude_b)
+        )
+        norm_a = sum(abs(value) ** 2 for value in amplitude_a) ** 0.5
+        norm_b = sum(abs(value) ** 2 for value in amplitude_b) ** 0.5
+        cross_check: Dict[str, Any]
+        try:
+            dense_a = np.asarray(first.representation.to_dense())
+            dense_b = np.asarray(second.representation.to_dense())
+            reference = complex(np.vdot(dense_a, dense_b))
+            cross_check = {
+                "dense_inner_product": [reference.real, reference.imag],
+                "max_error": abs(reference - inner),
+            }
+        except Exception as exc:  # pragma: no cover - backend without to_dense
+            cross_check = {"error": str(exc)}
+        return {
+            "group_a": first.name,
+            "group_b": second.name,
+            "qubits": first.length,
+            "amplitudes_used": 1 << first.length,
+            "inner_product": [inner.real, inner.imag],
+            "magnitude": abs(inner),
+            "norm_a": norm_a,
+            "norm_b": norm_b,
+            "label": "exact",
+            "cross_check": cross_check,
+        }
+
+    @tool(
+        "time_warp",
+        "gate",
+        "Run a branch of gate parameters, keep the branch whose probability "
+        "meets the target, and rewind the rest.  Every branch is a "
+        "checkpoint/rollback pair, and the ledger records the work spent and "
+        "the work recovered.",
+        {
+            "group": {"type": "string"},
+            "gate": {"type": "string"},
+            "branches": {"type": "integer", "minimum": 1},
+            "start": {"type": "number"},
+            "stop": {"type": "number"},
+            "desired": {"type": "number"},
+            "tolerance": {"type": "number"},
+        },
+        ["group", "gate"],
+    )
+    def time_warp(arguments: Dict[str, Any]) -> Dict[str, Any]:
+        group = _named_group(_str(arguments, "group"))
+        gate = _str(arguments, "gate")
+        branches = max(1, _int(arguments, "branches", 4))
+        start = _float(arguments, "start", 0.0)
+        stop = _float(arguments, "stop", 1.0)
+        desired = _float(arguments, "desired", 0.5)
+        tolerance = _float(arguments, "tolerance", 0.01)
+        ledger: List[Dict[str, Any]] = []
+        kept = 0
+        rewound = 0
+        for branch in range(branches):
+            if branches == 1:
+                theta = start
+            else:
+                theta = start + (stop - start) * branch / (branches - 1)
+            marker = context.engine.checkpoint()
+            context.engine.apply_whole(gate, group, [theta])
+            probability = context.engine.probability_of_one(
+                context.pool.qubit(group.start)
+            )
+            if abs(probability - desired) <= tolerance:
+                kept += 1
+                ledger.append(
+                    {
+                        "branch": branch,
+                        "theta": theta,
+                        "probability": probability,
+                        "kept": True,
+                        "undone": 0,
+                    }
+                )
+            else:
+                undone = context.engine.rollback(marker)
+                rewound += 1
+                ledger.append(
+                    {
+                        "branch": branch,
+                        "theta": theta,
+                        "probability": probability,
+                        "kept": False,
+                        "undone": undone,
+                    }
+                )
+        return {
+            "group": group.name,
+            "gate": gate,
+            "branches": branches,
+            "kept": kept,
+            "rewound": rewound,
+            "ledger": ledger,
+            "engine": context.engine.stats(),
+            "note": (
+                "a kept branch keeps its gate; a rewound one has its "
+                "checkpoint restored, so the pool ends in the kept state"
+            ),
+        }
+
+    @tool(
+        "campaign_reconcile",
+        "campaign",
+        "Reconcile a set of result rows and refuse to summarise them if any "
+        "row's evidence is unreconciled: a NaN or infinite count, a PASS "
+        "without both baselines, or a curve claim without a proved order.",
+        {
+            "rows": {"type": "array"},
+            "label": {"type": "string"},
+        },
+        ["rows"],
+    )
+    def campaign_reconcile(arguments: Dict[str, Any]) -> Dict[str, Any]:
+        import math as _math
+
+        rows = arguments.get("rows") or []
+        if not isinstance(rows, list):
+            raise ValueError("rows must be a list of row objects")
+
+        def _unreconciled(value: Any) -> bool:
+            if isinstance(value, bool):
+                return False
+            try:
+                number = float(value)
+            except (TypeError, ValueError):
+                return False
+            return _math.isnan(number) or _math.isinf(number)
+
+        problems: List[Dict[str, Any]] = []
+        ops_total = 0.0
+        gates_total = 0.0
+        units_total = 0.0
+        statuses: Dict[str, int] = {}
+        if not rows:
+            problems.append({"id": None, "problem": "no rows supplied"})
+        for position, row in enumerate(rows):
+            if not isinstance(row, dict):
+                problems.append({"id": position, "problem": "row is not an object"})
+                continue
+            identifier = row.get("id", position)
+            status = str(row.get("status", "")).upper()
+            statuses[status] = statuses.get(status, 0) + 1
+            for field in ("ops", "gates", "units"):
+                if field in row and _unreconciled(row[field]):
+                    problems.append(
+                        {
+                            "id": identifier,
+                            "problem": f"{field} is not a finite number",
+                            "value": str(row[field]),
+                        }
+                    )
+            if status in ("PASS", "CALIBRATION"):
+                if "ops" not in row:
+                    problems.append(
+                        {"id": identifier, "problem": "a labelled row has no operations count"}
+                    )
+                elif _unreconciled(row["ops"]):
+                    pass  # already recorded above
+                elif float(row["ops"]) < 0:
+                    problems.append(
+                        {"id": identifier, "problem": "a negative operations count"}
+                    )
+                baselines = row.get("baselines") or {}
+                if not isinstance(baselines, dict):
+                    problems.append(
+                        {"id": identifier, "problem": "baselines is not an object"}
+                    )
+                    baselines = {}
+                if status == "PASS":
+                    for name in ("rho", "bsgs"):
+                        if name not in baselines:
+                            problems.append(
+                                {
+                                    "id": identifier,
+                                    "problem": f"PASS without the {name} baseline",
+                                }
+                            )
+                        elif _unreconciled(baselines[name]):
+                            problems.append(
+                                {
+                                    "id": identifier,
+                                    "problem": f"the {name} baseline is not finite",
+                                }
+                            )
+            provenance = row.get("provenance")
+            if row.get("curve") and isinstance(provenance, dict):
+                proof = provenance.get("order_proof") or {}
+                if not proof.get("proved"):
+                    problems.append(
+                        {
+                            "id": identifier,
+                            "problem": "curve claim without a proved order",
+                        }
+                    )
+            for field, bucket in (("ops", "ops"), ("gates", "gates"), ("units", "units")):
+                if bucket == "ops":
+                    value = row.get("ops")
+                elif bucket == "gates":
+                    value = row.get("gates")
+                else:
+                    value = row.get("units")
+                if value is None or _unreconciled(value):
+                    continue
+                try:
+                    number = float(value)
+                except (TypeError, ValueError):
+                    continue
+                if field == "ops":
+                    ops_total += number
+                elif field == "gates":
+                    gates_total += number
+                else:
+                    units_total += number
+        refused = bool(problems)
+        return {
+            "label": _str(arguments, "label", "") or "unnamed",
+            "rows": len(rows),
+            "reconciled": not refused,
+            "refused": refused,
+            "problems": problems,
+            "statuses": statuses,
+            "totals": {}
+            if refused
+            else {
+                "ops": ops_total,
+                "gates": gates_total,
+                "units": units_total,
+            },
+            "rule": (
+                "the summary asserts nothing when a row is unreconciled; a "
+                "refused reconciliation carries no totals"
+            ),
+        }
+
+
+
+
+
     # -- hermes ------------------------------------------------------------
     # The autonomous fleet lives in its own module so that the bulk runner,
     # the model client and the installer stay together.

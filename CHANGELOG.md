@@ -4,6 +4,45 @@ All notable changes to this project are recorded here.  The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project
 uses [semantic versioning](https://semver.org/).
 
+## [0.2.2] -- the curve becomes a fixture
+
+### Added
+
+* **The exact-order challenge ladder** (`curve_ladder`).  Prime-order j = 0
+  curves at 40, 44, 48, 56 and 64 field bits plus secp256k1.  The order is
+  constructed by complex multiplication (Cornacchia on `x^2 + 3y^2 = p`, the
+  six sextic twist traces) and *proved* by Hasse uniqueness -- prime, inside
+  the interval, annihilating a sampled point -- never assumed.  The 48-bit
+  and above rungs report `meets_bar: true`.
+* **The structure radar** (`curve_symmetry`).  The negation map is verified
+  by `P + (-P) == O`; at `j = 0` a cube root of unity is found in the field,
+  `psi(x, y) = (zeta x, y)` is checked onto the curve, and its eigenvalue is
+  verified by `lam * G == psi(G)`.  The GLV decomposition is produced and
+  checked, and the negation fold's effect is *measured* on a rho walk.
+* **`curve_rho`** -- one Pollard rho walk, with or without the fold, as the
+  baseline instrument the bar names.
+* **`curve_twist`** -- the quadratic twist, its order `2p + 2 - #E`, and a
+  refusal that names the factorisation when the twist order is composite.
+* **`family_overlap`** -- the exact inner product of two family-backed
+  registers, labelled exact and cross-checked against a dense
+  materialisation.
+* **`time_warp`** -- branch, keep the branch whose probability meets the
+  target, and rewind the rest, with a ledger of the work spent and recovered.
+* **`campaign_reconcile`** -- refuses to summarise a row set when a row's
+  evidence is unreconciled (a NaN or infinite count, a PASS without both
+  baselines, a curve claim without a proved order).  A refused
+  reconciliation carries no totals.
+
+### Fixed
+
+* **FIX-A: a named group is resolved, never bypassed.**  `vqubit_apply_gate`
+  used to honour `group` only when `targets` was `"all"`; with a list it
+  ignored the name and mutated a *global* address.  A typo now raises, and
+  integer targets are read as group-local slots.
+* **FIX-E: one version string.**  `/health`, the MCP handshake and the
+  `server_info` tool now read the same package version; before this the
+  health endpoint said 0.2.0 while `server_info` said 0.2.1.
+
 ## [Unreleased]
 
 ### Added

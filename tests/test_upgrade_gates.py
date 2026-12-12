@@ -263,3 +263,211 @@ def test_the_new_tool_validates_its_own_arguments():
     validate_arguments(entry["inputSchema"], {})
     with pytest.raises(ValueError):
         validate_arguments(entry["inputSchema"], {"count": 1})
+
+
+# ---------------------------------------------------------------------------
+# FIX-A -- a named group is resolved, never silently bypassed
+# ---------------------------------------------------------------------------
+
+
+def test_a_named_group_targets_are_group_local():
+    context = ToolContext()
+    first = context.pool.allocate(2, "dense", "first")
+    second = context.pool.allocate(2, "dense", "second")
+    apply_gate = _tool(context, "vqubit_apply_gate")["handler"]
+
+    result = apply_gate({"gate": "x", "group": "second", "targets": [0]})
+
+    assert result["targets"] == [second.start]
+    assert context.engine.probability_of_one(context.pool.qubit(second.start)) == 1.0
+    assert context.engine.probability_of_one(context.pool.qubit(first.start)) == 0.0
+
+
+def test_a_typoed_group_errors_instead_of_touching_unit_zero():
+    context = ToolContext()
+    context.pool.allocate(2, "dense", "real")
+    apply_gate = _tool(context, "vqubit_apply_gate")["handler"]
+
+    with pytest.raises(ValueError) as error:
+        apply_gate({"gate": "x", "group": "NOPE", "targets": [0]})
+    assert "no group named" in str(error.value)
+    # Global unit 0 must be untouched: the typo did not mutate anything.
+    assert context.engine.probability_of_one(context.pool.qubit(0)) == 0.0
+
+
+def test_a_slot_outside_the_group_is_refused():
+    context = ToolContext()
+    context.pool.allocate(2, "dense", "small")
+    apply_gate = _tool(context, "vqubit_apply_gate")["handler"]
+    with pytest.raises(ValueError) as error:
+        apply_gate({"gate": "x", "group": "small", "targets": [9]})
+    assert "outside the group" in str(error.value)
+
+
+# ---------------------------------------------------------------------------
+# FIX-E -- one version string
+# ---------------------------------------------------------------------------
+
+
+def test_the_version_is_one_string_everywhere():
+    import vqubits
+    from vqubits import mcp, mcp_server
+
+    assert vqubits.__version__ == mcp_server.SERVER_INFO["version"]
+    assert vqubits.__version__ == mcp.SERVER_INFO["version"]
+
+
+# ---------------------------------------------------------------------------
+# FIX-F -- the ladder's orders are proved, and the 48-bit rung meets the bar
+# ---------------------------------------------------------------------------
+
+
+def test_a_ladder_rung_has_a_prime_order_annihilating_the_generator():
+    from vqubits.curve_layer import challenge_curve
+    from vqubits.curves import AffinePoint, WeierstrassCurve
+    from vqubits.fields import is_prime
+
+    rung = challenge_curve(16)
+    curve = WeierstrassCurve(rung["p"], rung["a"], rung["b"])
+    generator = AffinePoint(rung["generator"]["x"], rung["generator"]["y"])
+    assert is_prime(rung["order"])
+    assert rung["provenance"]["order_proof"]["proved"] is True
+    assert curve.affine_scalar_multiply(rung["order"], generator) is None
+
+
+def test_the_48_bit_rung_meets_the_bar_and_is_not_supersingular():
+    from vqubits.curve_layer import challenge_curve
+
+    rung = challenge_curve(48)
+    block = rung["provenance"]
+    assert block["field_bits"] >= 48
+    assert block["meets_bar"] is True
+    assert block["is_supersingular"] is False
+    assert block["order_is_prime"] is True
+    assert block["order_proof"]["proved"] is True
+
+
+def test_secp256k1_carries_a_proved_order():
+    from vqubits.curve_layer import secp256k1
+
+    entry = secp256k1()
+    block = entry["provenance"]
+    assert block["meets_bar"] is True
+    assert block["is_supersingular"] is False
+    assert block["order_proof"]["proved"] is True
+
+
+# ---------------------------------------------------------------------------
+# FIX-I -- the detector rediscovers structure that was never supplied
+# ---------------------------------------------------------------------------
+
+
+def test_the_detector_rediscovers_the_negation_map_and_the_endomorphism():
+    from vqubits.curve_layer import challenge_curve, symmetry
+
+    rung = challenge_curve(16)
+    found = symmetry(rung["p"], rung["a"], rung["b"], rung["order"], trials=0)
+    assert found["negation_map"]["verified"] is True
+    assert found["automorphism_order"] == 6
+    assert found["eigenvalue_verified"] is True
+    assert found["glv"]["verified"] is True
+    assert found["glv"]["max_bits"] < found["glv"]["order_bits"]
+
+
+# ---------------------------------------------------------------------------
+# FIX-J -- exact overlap, labelled exact, cross-checked densely
+# ---------------------------------------------------------------------------
+
+
+def test_family_overlap_is_exact_and_cross_checked():
+    context = ToolContext()
+    context.pool.allocate(2, "uniform_product", "a")
+    context.pool.allocate(2, "uniform_product", "b")
+    apply_gate = _tool(context, "vqubit_apply_gate")["handler"]
+    overlap = _tool(context, "family_overlap")["handler"]
+
+    same = overlap({"group_a": "a", "group_b": "b"})
+    assert same["label"] == "exact"
+    assert same["magnitude"] == pytest.approx(1.0)
+    if "max_error" in same["cross_check"]:
+        assert same["cross_check"]["max_error"] < 1e-12
+
+    apply_gate({"gate": "x", "group": "b", "targets": [0]})
+    different = overlap({"group_a": "a", "group_b": "b"})
+    assert different["label"] == "exact"
+    assert different["magnitude"] == pytest.approx(0.0, abs=1e-12)
+
+
+# ---------------------------------------------------------------------------
+# FIX-K -- the speculative ledger rewinds what it rejects
+# ---------------------------------------------------------------------------
+
+
+def test_time_warp_keeps_one_branch_and_rewinds_the_rest():
+    context = ToolContext()
+    context.pool.allocate(1, "dense", "qubit")
+    warp = _tool(context, "time_warp")["handler"]
+    result = warp(
+        {
+            "group": "qubit",
+            "gate": "rx",
+            "branches": 5,
+            "start": 0.0,
+            "stop": 3.141592653589793,
+            "desired": 1.0,
+            "tolerance": 0.001,
+        }
+    )
+    assert result["kept"] == 1
+    assert result["rewound"] == 4
+    assert len(result["ledger"]) == 5
+    assert result["ledger"][-1]["kept"] is True
+
+
+# ---------------------------------------------------------------------------
+# FIX-D -- a summary refuses when a row's evidence is unreconciled
+# ---------------------------------------------------------------------------
+
+
+def test_reconcile_refuses_a_nan_row_and_reports_no_totals():
+    context = ToolContext()
+    reconcile = _tool(context, "campaign_reconcile")["handler"]
+    result = reconcile(
+        {
+            "rows": [
+                {
+                    "id": "X1",
+                    "status": "PASS",
+                    "ops": float("nan"),
+                    "baselines": {"rho": 1, "bsgs": 2},
+                }
+            ]
+        }
+    )
+    assert result["reconciled"] is False
+    assert result["refused"] is True
+    assert result["totals"] == {}
+    assert any(
+        "not a finite number" in problem["problem"]
+        for problem in result["problems"]
+    )
+
+
+def test_reconcile_accepts_a_clean_row_and_sums_it():
+    context = ToolContext()
+    reconcile = _tool(context, "campaign_reconcile")["handler"]
+    result = reconcile(
+        {
+            "rows": [
+                {
+                    "id": "X2",
+                    "status": "CALIBRATION",
+                    "ops": 12,
+                    "gates": 3,
+                    "units": 2,
+                }
+            ]
+        }
+    )
+    assert result["reconciled"] is True
+    assert result["totals"] == {"ops": 12.0, "gates": 3.0, "units": 2.0}
