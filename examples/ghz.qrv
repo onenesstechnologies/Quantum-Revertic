@@ -1,0 +1,15 @@
+// A GHZ state over ten logical units, held in 64 bytes.
+//
+// This is the compressed representation at work: ten million of these
+// would still be 64 bytes each.  The GHZ family accepts a gate only when
+// it is applied to the whole register, so the target is the register
+// itself rather than one of its qubits.
+
+register g: Int = 10 kind "ghz_family";
+
+gate x(g);
+gate z(g);
+gate s(g);
+
+let size = g.size;
+let kind = g.kind;

@@ -1,0 +1,683 @@
+"""The Quantum Revertic MCP server.
+
+The server speaks the Model Context Protocol over two transports:
+
+* **stdio** -- newline-delimited JSON-RPC, for a local client that starts
+  the server as a subprocess.
+* **Streamable HTTP** -- a single endpoint that accepts JSON-RPC over
+  ``POST`` and keeps a session identifier, for a hosted deployment.
+
+It is implemented directly against the protocol rather than through a
+framework, for four reasons that the deployment brief asks for:
+
+**Authentication**
+    A bearer token may be required.  The token is read from the
+    environment, never from a file inside the repository, and the server
+    says in its health output whether authentication is on.  With no token
+    configured the server is open, which is what an open-source public
+    deployment wants.
+
+**Input validation**
+    Every call is validated against the tool's JSON schema before the
+    handler runs.  An unknown property is rejected rather than ignored,
+    because a silently-ignored argument is a wrong answer waiting to
+    happen.
+
+**Resource quotas**
+    The server caps the logical units a single call may allocate, the
+    number of calls per minute, and the total units the session may hold.
+
+**Execution timeouts**
+    Every call runs under a time limit.  A call that exceeds it is
+    abandoned and reported as a timeout rather than being allowed to hang
+    the server.
+
+**Audit logging**
+    Every call is recorded: when it arrived, which tool, how long it took,
+    whether it succeeded, and the size of its result.  The log is
+    append-only JSON lines.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import sys
+import threading
+import time
+from concurrent.futures import ThreadPoolExecutor, TimeoutError as FutureTimeout
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
+
+from .errors import AuditError, QuotaExceeded, VQubitError
+from .mcp_tools import ToolContext, build_tool_table
+
+# FastAPI is imported at module scope on purpose.  This module uses
+# ``from __future__ import annotations``, so the annotations are strings by
+# the time FastAPI reads them; FastAPI resolves them against the *module*
+# globals, and a function-local import would leave ``Request`` unresolvable
+# and turn every request into a 422.
+try:  # pragma: no cover - exercised only when FastAPI is installed
+    from fastapi import FastAPI, Header, Request, Response
+    from fastapi.responses import JSONResponse, StreamingResponse
+
+    FASTAPI_AVAILABLE = True
+except Exception:  # pragma: no cover - FastAPI is optional
+    FASTAPI_AVAILABLE = False
+    FastAPI = None  # type: ignore[assignment]
+    Header = None  # type: ignore[assignment]
+    Request = Any  # type: ignore[assignment,misc]
+    Response = Any  # type: ignore[assignment,misc]
+    JSONResponse = None  # type: ignore[assignment]
+    StreamingResponse = None  # type: ignore[assignment]
+
+__all__ = [
+    "AuditLog",
+    "QuotaManager",
+    "Authenticator",
+    "ToolRegistry",
+    "MCPServerCore",
+    "serve_stdio",
+    "create_app",
+    "serve_http",
+    "PROTOCOL_VERSION",
+    "SERVER_INFO",
+]
+
+
+#: The MCP protocol revision this server implements.
+PROTOCOL_VERSION = "2024-11-05"
+
+SERVER_INFO = {"name": "quantum-revertic-vqubits", "version": "0.2.0"}
+
+
+# ---------------------------------------------------------------------------
+# Audit logging
+# ---------------------------------------------------------------------------
+
+
+class AuditLog:
+    """An append-only record of every call the server handled."""
+
+    def __init__(self, path: Optional[os.PathLike] = None) -> None:
+        self.path = (
+            Path(path)
+            if path is not None
+            else Path(os.environ.get("VQUBIT_AUDIT_LOG", "")) if os.environ.get("VQUBIT_AUDIT_LOG") else None
+        )
+        if self.path is None:
+            import tempfile
+
+            self.path = Path(tempfile.gettempdir()) / "vqubits-mcp-audit.jsonl"
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        self._lock = threading.Lock()
+        self.entries: List[Dict[str, Any]] = []
+
+    def record(
+        self,
+        tool: str,
+        status: str,
+        elapsed: float,
+        detail: Optional[Dict[str, Any]] = None,
+    ) -> Dict[str, Any]:
+        """Append one audit entry."""
+        entry = {
+            "time": time.time(),
+            "tool": tool,
+            "status": status,
+            "elapsed": round(elapsed, 6),
+            "detail": detail or {},
+        }
+        with self._lock:
+            self.entries.append(entry)
+            try:
+                with self.path.open("a", encoding="utf-8") as handle:
+                    handle.write(json.dumps(entry, sort_keys=True, default=str) + "\n")
+            except OSError as exc:
+                raise AuditError(f"the audit log could not be written: {exc}") from exc
+        return entry
+
+    def recent(self, limit: int = 50) -> List[Dict[str, Any]]:
+        with self._lock:
+            return list(self.entries[-limit:])
+
+    def describe(self) -> Dict[str, Any]:
+        with self._lock:
+            return {
+                "path": str(self.path),
+                "entries": len(self.entries),
+                "failures": sum(1 for e in self.entries if e["status"] != "ok"),
+            }
+
+
+# ---------------------------------------------------------------------------
+# Quotas
+# ---------------------------------------------------------------------------
+
+
+@dataclass
+class QuotaManager:
+    """The resource quotas the server enforces.
+
+    The quotas exist because the server is reachable by a remote client: a
+    single call that allocated ten million dense qubits would exhaust the
+    host's memory and take the server down with it.
+    """
+
+    max_units_per_call: int = 1_000_000
+    max_total_units: int = 10_000_000
+    max_calls_per_minute: int = 600
+    max_seconds_per_call: float = 120.0
+    max_result_bytes: int = 4 * 1024 * 1024
+    _calls: List[float] = field(default_factory=list)
+    _lock: threading.Lock = field(default_factory=threading.Lock)
+
+    def check_rate(self) -> None:
+        """Refuse the call when the per-minute quota is exhausted."""
+        with self._lock:
+            now = time.time()
+            self._calls = [t for t in self._calls if now - t < 60.0]
+            if len(self._calls) >= self.max_calls_per_minute:
+                raise QuotaExceeded(
+                    f"the server accepts {self.max_calls_per_minute} calls per "
+                    "minute and that quota is exhausted"
+                )
+            self._calls.append(now)
+
+    def check_units(self, arguments: Dict[str, Any], total_units: int) -> None:
+        """Refuse a call that would allocate more units than allowed."""
+        requested = 0
+        for key in ("count", "units"):
+            value = arguments.get(key)
+            if isinstance(value, int):
+                requested = max(requested, value)
+        if requested > self.max_units_per_call:
+            raise QuotaExceeded(
+                f"a single call may allocate at most {self.max_units_per_call} "
+                f"logical units; {requested} were requested"
+            )
+        if total_units + requested > self.max_total_units:
+            raise QuotaExceeded(
+                f"the session already holds {total_units} logical units and "
+                f"the limit is {self.max_total_units}"
+            )
+
+    def describe(self) -> Dict[str, Any]:
+        with self._lock:
+            now = time.time()
+            recent = [t for t in self._calls if now - t < 60.0]
+        return {
+            "max_units_per_call": self.max_units_per_call,
+            "max_total_units": self.max_total_units,
+            "max_calls_per_minute": self.max_calls_per_minute,
+            "max_seconds_per_call": self.max_seconds_per_call,
+            "calls_in_last_minute": len(recent),
+        }
+
+
+# ---------------------------------------------------------------------------
+# Authentication
+# ---------------------------------------------------------------------------
+
+
+class Authenticator:
+    """Bearer-token authentication, off by default.
+
+    The server is open unless ``VQUBIT_MCP_TOKEN`` is set.  That is the
+    right default for an open-source public deployment; a hosted deployment
+    sets the variable and gets authentication without a code change.
+    """
+
+    def __init__(self, token: Optional[str] = None) -> None:
+        if token is None:
+            token = os.environ.get("VQUBIT_MCP_TOKEN", "")
+        self.token = (token or "").strip()
+        self.required = bool(self.token)
+
+    def check(self, supplied: Optional[str]) -> bool:
+        """True when the request may proceed."""
+        if not self.required:
+            return True
+        if not supplied:
+            return False
+        value = supplied.strip()
+        if value.lower().startswith("bearer "):
+            value = value[7:].strip()
+        return value == self.token
+
+    def describe(self) -> Dict[str, Any]:
+        return {
+            "authentication": "bearer token" if self.required else "open",
+            "required": self.required,
+            "note": (
+                "set VQUBIT_MCP_TOKEN to require a bearer token; without it "
+                "the server is open, which suits a public open-source "
+                "deployment"
+            ),
+        }
+
+
+# ---------------------------------------------------------------------------
+# Input validation
+# ---------------------------------------------------------------------------
+
+
+def _type_matches(value: Any, expected: str) -> bool:
+    if expected == "integer":
+        return isinstance(value, int) and not isinstance(value, bool)
+    if expected == "number":
+        return isinstance(value, (int, float)) and not isinstance(value, bool)
+    if expected == "string":
+        return isinstance(value, str)
+    if expected == "boolean":
+        return isinstance(value, bool)
+    if expected == "array":
+        return isinstance(value, list)
+    if expected == "object":
+        return isinstance(value, dict)
+    if expected == "null":
+        return value is None
+    return True
+
+
+def validate_arguments(
+    schema: Dict[str, Any],
+    arguments: Dict[str, Any],
+) -> None:
+    """Check the arguments against the tool's schema.
+
+    The check is strict: an unexpected property is an error, not
+    something to be dropped.  A silently-ignored argument is a wrong
+    answer waiting to happen.
+    """
+    properties = schema.get("properties", {})
+    for name in schema.get("required", []):
+        if name not in arguments:
+            raise ValueError(f"the argument {name!r} is required")
+    if schema.get("additionalProperties") is False:
+        for name in arguments:
+            if name not in properties:
+                raise ValueError(f"the argument {name!r} is not accepted by this tool")
+    for name, value in arguments.items():
+        spec = properties.get(name)
+        if not spec:
+            continue
+        expected = spec.get("type")
+        if expected and not _type_matches(value, expected):
+            raise ValueError(
+                f"the argument {name!r} must be of type {expected}, not "
+                f"{type(value).__name__}"
+            )
+        if "enum" in spec and value not in spec["enum"]:
+            raise ValueError(
+                f"the argument {name!r} must be one of {spec['enum']}, not {value!r}"
+            )
+        if "minimum" in spec and isinstance(value, (int, float)):
+            if value < spec["minimum"]:
+                raise ValueError(
+                    f"the argument {name!r} must be at least {spec['minimum']}"
+                )
+
+
+# ---------------------------------------------------------------------------
+# The tool registry
+# ---------------------------------------------------------------------------
+
+
+class ToolRegistry:
+    """The tools, with validation, quotas, timeouts and auditing."""
+
+    def __init__(
+        self,
+        context: Optional[ToolContext] = None,
+        quotas: Optional[QuotaManager] = None,
+        audit: Optional[AuditLog] = None,
+    ) -> None:
+        self.context = context if context is not None else ToolContext()
+        self.quotas = quotas if quotas is not None else QuotaManager()
+        self.audit = audit if audit is not None else AuditLog()
+        self.tools: List[Dict[str, Any]] = build_tool_table(self.context)
+        self._by_name: Dict[str, Dict[str, Any]] = {t["name"]: t for t in self.tools}
+        self._executor = ThreadPoolExecutor(max_workers=8)
+
+    def names(self) -> List[str]:
+        return [tool["name"] for tool in self.tools]
+
+    def describe(self) -> List[Dict[str, Any]]:
+        """The public description of every tool."""
+        return [
+            {
+                "name": tool["name"],
+                "group": tool["group"],
+                "description": tool["description"],
+                "inputSchema": tool["inputSchema"],
+            }
+            for tool in self.tools
+        ]
+
+    def call(self, name: str, arguments: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+        """Run one tool, with every guard applied."""
+        arguments = dict(arguments or {})
+        tool = self._by_name.get(name)
+        if tool is None:
+            raise VQubitError(f"no tool named {name!r}")
+
+        started = time.perf_counter()
+        status = "ok"
+        detail: Dict[str, Any] = {}
+        try:
+            self.quotas.check_rate()
+            validate_arguments(tool["inputSchema"], arguments)
+            self.quotas.check_units(arguments, self.context.pool.total_units)
+            result = self._run_with_timeout(tool["handler"], arguments)
+            payload = json.dumps(result, default=str)
+            if len(payload) > self.quotas.max_result_bytes:
+                raise QuotaExceeded(
+                    f"the result is {len(payload)} bytes, which exceeds the "
+                    f"{self.quotas.max_result_bytes} byte limit"
+                )
+            detail["result_bytes"] = len(payload)
+        except FutureTimeout:
+            status = "timeout"
+            raise QuotaExceeded(
+                f"the tool {name!r} exceeded its {self.quotas.max_seconds_per_call} "
+                "second limit"
+            )
+        except Exception as exc:
+            status = "error"
+            detail["error"] = f"{type(exc).__name__}: {exc}"
+            self.audit.record(name, status, time.perf_counter() - started, detail)
+            raise
+        finally:
+            if status == "ok":
+                self.audit.record(name, status, time.perf_counter() - started, detail)
+        self.context.note_call()
+        return result
+
+    def _run_with_timeout(
+        self,
+        handler: Callable[[Dict[str, Any]], Dict[str, Any]],
+        arguments: Dict[str, Any],
+    ) -> Dict[str, Any]:
+        """Run a handler under the server's time limit."""
+        future = self._executor.submit(handler, arguments)
+        try:
+            return future.result(timeout=self.quotas.max_seconds_per_call)
+        except FutureTimeout as exc:
+            future.cancel()
+            raise FutureTimeout() from exc
+
+
+# ---------------------------------------------------------------------------
+# The protocol
+# ---------------------------------------------------------------------------
+
+
+class MCPServerCore:
+    """The protocol logic, independent of the transport."""
+
+    def __init__(
+        self,
+        registry: Optional[ToolRegistry] = None,
+        authenticator: Optional[Authenticator] = None,
+    ) -> None:
+        self.registry = registry if registry is not None else ToolRegistry()
+        self.authenticator = (
+            authenticator if authenticator is not None else Authenticator()
+        )
+        self.initialized = False
+        self.session_id = ""
+
+    def handle(self, message: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+        """Handle one JSON-RPC message; ``None`` for notifications."""
+        method = message.get("method")
+        message_id = message.get("id")
+        if method is None:
+            return None
+        try:
+            if method == "initialize":
+                self.initialized = True
+                result: Any = {
+                    "protocolVersion": PROTOCOL_VERSION,
+                    "capabilities": {"tools": {"listChanged": False}},
+                    "serverInfo": SERVER_INFO,
+                }
+            elif method in ("notifications/initialized", "initialized"):
+                return None
+            elif method == "ping":
+                result = {}
+            elif method == "tools/list":
+                result = {"tools": self.registry.describe()}
+            elif method == "tools/call":
+                params = message.get("params") or {}
+                result = self._call_tool(params)
+            elif method == "resources/list":
+                result = {"resources": []}
+            elif method == "prompts/list":
+                result = {"prompts": []}
+            else:
+                return {
+                    "jsonrpc": "2.0",
+                    "id": message_id,
+                    "error": {
+                        "code": -32601,
+                        "message": f"unknown method {method!r}",
+                    },
+                }
+        except Exception as exc:
+            return {
+                "jsonrpc": "2.0",
+                "id": message_id,
+                "error": {
+                    "code": -32603,
+                    "message": f"{type(exc).__name__}: {exc}",
+                },
+            }
+        if message_id is None:
+            return None
+        return {"jsonrpc": "2.0", "id": message_id, "result": result}
+
+    def _call_tool(self, params: Dict[str, Any]) -> Dict[str, Any]:
+        name = params.get("name")
+        arguments = params.get("arguments") or {}
+        try:
+            payload = self.registry.call(str(name), arguments)
+            text = json.dumps(payload, indent=2, sort_keys=True, default=str)
+            return {"content": [{"type": "text", "text": text}], "isError": False}
+        except Exception as exc:
+            text = json.dumps(
+                {"error": f"{type(exc).__name__}: {exc}", "tool": name},
+                indent=2,
+                sort_keys=True,
+            )
+            return {"content": [{"type": "text", "text": text}], "isError": True}
+
+
+def serve_stdio(
+    stdin: Optional[Any] = None,
+    stdout: Optional[Any] = None,
+    authenticator: Optional[Authenticator] = None,
+) -> int:
+    """Serve the MCP protocol over stdio until the input is closed."""
+    source = stdin if stdin is not None else sys.stdin
+    sink = stdout if stdout is not None else sys.stdout
+    server = MCPServerCore(authenticator=authenticator)
+    for line in source:
+        line = line.strip()
+        if not line:
+            continue
+        try:
+            message = json.loads(line)
+        except json.JSONDecodeError:
+            sink.write(
+                json.dumps(
+                    {
+                        "jsonrpc": "2.0",
+                        "id": None,
+                        "error": {"code": -32700, "message": "parse error"},
+                    }
+                )
+                + "\n"
+            )
+            sink.flush()
+            continue
+        response = server.handle(message)
+        if response is not None:
+            sink.write(json.dumps(response, default=str) + "\n")
+            sink.flush()
+    return 0
+# ---------------------------------------------------------------------------
+# The HTTP transport
+# ---------------------------------------------------------------------------
+
+
+def create_app(
+    registry: Optional[ToolRegistry] = None,
+    authenticator: Optional[Authenticator] = None,
+) -> Any:
+    """Build the FastAPI application that serves the MCP endpoint.
+
+    The application exposes:
+
+    * ``POST /mcp``    -- the JSON-RPC endpoint (Streamable HTTP)
+    * ``GET  /mcp``    -- the server-to-client event stream
+    * ``DELETE /mcp``  -- end a session
+    * ``GET  /health`` -- the health check used by the container and by
+      Render's health check
+    * ``GET  /tools``  -- the tool catalogue as plain JSON, for a reader
+      who wants the list without speaking the protocol
+    """
+    if not FASTAPI_AVAILABLE:
+        raise RuntimeError(
+            "the HTTP transport requires FastAPI; install it with "
+            "'pip install fastapi uvicorn'"
+        )
+    server = MCPServerCore(registry=registry, authenticator=authenticator)
+    app = FastAPI(
+        title="Quantum Revertic V-Qubit MCP server",
+        version=SERVER_INFO["version"],
+        description=(
+            "Agent-managed virtual qubits, reversible execution, symbolic "
+            "proofs, operator fusion and the Quantum Revertic language."
+        ),
+    )
+    app.state.server = server
+
+    def _authorized(authorization: Optional[str]) -> bool:
+        return server.authenticator.check(authorization)
+
+    @app.get("/health")
+    async def health() -> Dict[str, Any]:
+        """The health of the server, used by the container health check."""
+        return {
+            "status": "ok",
+            "server": SERVER_INFO,
+            "protocol": PROTOCOL_VERSION,
+            "authentication": server.authenticator.describe(),
+            "quotas": server.registry.quotas.describe(),
+            "tools": len(server.registry.tools),
+            "audit": server.registry.audit.describe(),
+        }
+
+    @app.get("/tools")
+    async def tools() -> Dict[str, Any]:
+        """The tool catalogue, as plain JSON."""
+        return {
+            "count": len(server.registry.tools),
+            "tools": server.registry.describe(),
+        }
+
+    @app.post("/mcp")
+    async def mcp_post(
+        request: Request,
+        authorization: Optional[str] = Header(default=None),
+        mcp_session_id: Optional[str] = Header(default=None),
+    ) -> Response:
+        """The JSON-RPC endpoint."""
+        if not _authorized(authorization):
+            return JSONResponse(
+                {
+                    "jsonrpc": "2.0",
+                    "id": None,
+                    "error": {
+                        "code": -32001,
+                        "message": "authentication is required for this server",
+                    },
+                },
+                status_code=401,
+            )
+        try:
+            body = await request.json()
+        except Exception:
+            return JSONResponse(
+                {
+                    "jsonrpc": "2.0",
+                    "id": None,
+                    "error": {"code": -32700, "message": "the body is not JSON"},
+                },
+                status_code=400,
+            )
+        headers = {}
+        if not mcp_session_id:
+            server.session_id = server.session_id or f"vqubits-{int(time.time() * 1000)}"
+            headers["Mcp-Session-Id"] = server.session_id
+        if isinstance(body, list):
+            responses = [
+                response
+                for response in (server.handle(item) for item in body)
+                if response is not None
+            ]
+            payload: Any = responses
+        else:
+            response = server.handle(body)
+            payload = response if response is not None else {}
+        return JSONResponse(payload, headers=headers)
+
+    @app.get("/mcp")
+    async def mcp_get(authorization: Optional[str] = Header(default=None)) -> Response:
+        """The server-to-client event stream.
+
+        The server sends no unsolicited messages, so the stream is opened
+        and kept open with a periodic comment, which is what keeps the
+        connection alive without fabricating traffic.
+        """
+        if not _authorized(authorization):
+            return JSONResponse({"error": "authentication is required"}, status_code=401)
+
+        async def stream():
+            import asyncio
+
+            yield ": the Quantum Revertic MCP server is open\n\n"
+            while True:
+                await asyncio.sleep(15)
+                yield ": keep-alive\n\n"
+
+        return StreamingResponse(
+            stream(),
+            media_type="text/event-stream",
+            headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+        )
+
+    @app.delete("/mcp")
+    async def mcp_delete(authorization: Optional[str] = Header(default=None)) -> Response:
+        """End a session."""
+        if not _authorized(authorization):
+            return JSONResponse({"error": "authentication is required"}, status_code=401)
+        server.session_id = ""
+        return JSONResponse({"ended": True})
+
+    return app
+
+
+def serve_http(
+    host: str = "127.0.0.1",
+    port: int = 8000,
+    registry: Optional[ToolRegistry] = None,
+    authenticator: Optional[Authenticator] = None,
+) -> None:
+    """Serve the MCP protocol over Streamable HTTP."""
+    import uvicorn
+
+    app = create_app(registry=registry, authenticator=authenticator)
+    uvicorn.run(app, host=host, port=port, log_level="info")

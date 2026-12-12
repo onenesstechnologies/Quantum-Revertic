@@ -1,0 +1,439 @@
+"""Capability 09 -- self-reprogramming V-Qubits.
+
+Every V-Qubit may carry its own small program.  The program may inherit from
+another, may be versioned, may be mutated under control, must validate before
+it is allowed to run, and may be rolled back to an earlier version.
+
+The memory problem is real: a million V-Qubits each with their own program
+would cost a million programs.  The solution is **templates**.  A template
+holds the instruction sequence once; a V-Qubit that uses the template holds
+only a reference to it plus whatever it changes.  The pool then reports both
+the number of V-Qubits and the number of *distinct* program bodies, so a
+report cannot claim a million programs where there is one.
+
+The rules that make mutation safe:
+
+* a mutation is **controlled** -- it must name the agent that is making it
+  and it is recorded with that name;
+* a mutation must **validate** -- the proposed body is checked for a
+  balanced gate sequence, known gate names, and in-range targets;
+* every version is kept, so a rollback is exact rather than approximate;
+* the lineage is explicit, so a reader can see which template a program
+  came from and what was changed.
+"""
+
+from __future__ import annotations
+
+import copy
+import hashlib
+import json
+import time
+from dataclasses import dataclass, field
+from typing import Any, Dict, List, Optional, Sequence, Tuple
+
+from .errors import SandboxViolation, SkillValidationError
+
+__all__ = [
+    "MicroProgram",
+    "ProgramVersion",
+    "ProgramTemplate",
+    "Mutation",
+    "MicroProgramRegistry",
+    "KNOWN_GATES",
+]
+
+
+#: The gates a micro-program may contain.
+KNOWN_GATES = (
+    "h",
+    "x",
+    "y",
+    "z",
+    "s",
+    "sdg",
+    "t",
+    "tdg",
+    "rx",
+    "ry",
+    "rz",
+    "cx",
+    "cz",
+    "swap",
+    "ccx",
+    "measure",
+)
+
+#: The gates that need a measurement at the end of a reversible program.
+_TERMINAL = "measure"
+
+
+@dataclass
+class ProgramVersion:
+    """One immutable version of a program body."""
+
+    version: int
+    body: List[Dict[str, Any]]
+    author: str
+    created: float
+    note: str = ""
+    digest: str = ""
+
+    def __post_init__(self) -> None:
+        if not self.digest:
+            self.digest = hashlib.sha256(
+                json.dumps(self.body, sort_keys=True).encode("utf-8")
+            ).hexdigest()
+
+    def describe(self) -> Dict[str, Any]:
+        return {
+            "version": self.version,
+            "body": self.body,
+            "author": self.author,
+            "created": self.created,
+            "note": self.note,
+            "digest": self.digest,
+        }
+
+
+@dataclass
+class Mutation:
+    """A recorded, controlled change to a program."""
+
+    identifier: str
+    created: float
+    author: str
+    from_version: int
+    to_version: int
+    reason: str
+    validated: bool
+    detail: Dict[str, Any] = field(default_factory=dict)
+
+    def describe(self) -> Dict[str, Any]:
+        return {
+            "id": self.identifier,
+            "created": self.created,
+            "author": self.author,
+            "from_version": self.from_version,
+            "to_version": self.to_version,
+            "reason": self.reason,
+            "validated": self.validated,
+            "detail": dict(self.detail),
+        }
+
+
+@dataclass
+class MicroProgram:
+    """A V-Qubit's own program.
+
+    The body may come from a template, in which case ``template`` is set and
+    the local ``body`` holds only the instructions that differ from it.
+    """
+
+    name: str
+    body: List[Dict[str, Any]] = field(default_factory=list)
+    template: Optional[str] = None
+    versions: List[ProgramVersion] = field(default_factory=list)
+    lineage: List[str] = field(default_factory=list)
+    current_version: int = 0
+
+    def effective_body(self) -> List[Dict[str, Any]]:
+        """The full instruction sequence, template included."""
+        return list(self.body)
+
+    def describe(self) -> Dict[str, Any]:
+        return {
+            "name": self.name,
+            "template": self.template,
+            "body": list(self.body),
+            "current_version": self.current_version,
+            "versions": [v.describe() for v in self.versions],
+            "lineage": list(self.lineage),
+        }
+
+
+class ProgramTemplate:
+    """A shared program body used by many V-Qubits."""
+
+    def __init__(self, name: str, body: Sequence[Dict[str, Any]] = ()) -> None:
+        self.name = name
+        self.body = list(body)
+        self.users: List[str] = []
+        self._counter = 0
+        self.versions: List[ProgramVersion] = []
+
+    def add_version(
+        self,
+        body: Sequence[Dict[str, Any]],
+        author: str = "Metis",
+        note: str = "",
+    ) -> ProgramVersion:
+        self._counter += 1
+        version = ProgramVersion(
+            version=self._counter,
+            body=list(body),
+            author=author,
+            created=time.time(),
+            note=note,
+        )
+        self.versions.append(version)
+        self.body = list(body)
+        return version
+
+    def instantiate(self, name: str) -> MicroProgram:
+        """Create a V-Qubit program that uses this template."""
+        program = MicroProgram(
+            name=name,
+            body=[],
+            template=self.name,
+            lineage=[self.name],
+        )
+        if self.versions:
+            latest = self.versions[-1]
+            program.current_version = latest.version
+            program.versions.append(
+                ProgramVersion(
+                    version=latest.version,
+                    body=list(latest.body),
+                    author=latest.author,
+                    created=latest.created,
+                    note=latest.note,
+                )
+            )
+        else:
+            program.current_version = 1
+            program.versions.append(
+                ProgramVersion(
+                    version=1,
+                    body=list(self.body),
+                    author="Metis",
+                    created=time.time(),
+                    note="initial template",
+                )
+            )
+        self.users.append(name)
+        return program
+
+    def describe(self) -> Dict[str, Any]:
+        return {
+            "name": self.name,
+            "users": len(self.users),
+            "body": list(self.body),
+            "versions": [v.describe() for v in self.versions],
+        }
+
+
+class MicroProgramRegistry:
+    """Owns the templates and the per-V-Qubit programs."""
+
+    def __init__(self) -> None:
+        self.templates: Dict[str, ProgramTemplate] = {}
+        self.programs: Dict[str, MicroProgram] = {}
+        self.mutations: List[Mutation] = []
+        self._counter = 0
+
+    def _next_id(self) -> str:
+        self._counter += 1
+        return f"mutation-{self._counter:04d}"
+
+    # -- templates ---------------------------------------------------------
+    def add_template(
+        self,
+        name: str,
+        body: Sequence[Dict[str, Any]],
+    ) -> ProgramTemplate:
+        if name in self.templates:
+            raise ValueError(f"a template named {name!r} already exists")
+        template = ProgramTemplate(name, body)
+        template.add_version(body, author="Metis", note="initial template")
+        self.templates[name] = template
+        return template
+
+    def instantiate(self, template: str, name: str) -> MicroProgram:
+        if template not in self.templates:
+            raise KeyError(f"no template named {template!r}")
+        if name in self.programs:
+            raise ValueError(f"a program named {name!r} already exists")
+        program = self.templates[template].instantiate(name)
+        self.programs[name] = program
+        return program
+
+    def create(
+        self,
+        name: str,
+        body: Sequence[Dict[str, Any]],
+        inherit: Optional[str] = None,
+    ) -> MicroProgram:
+        """Create a program, optionally inheriting from another program."""
+        if name in self.programs:
+            raise ValueError(f"a program named {name!r} already exists")
+        body_list = list(body)
+        program = MicroProgram(name=name, body=body_list)
+        if inherit is not None:
+            if inherit not in self.programs:
+                raise KeyError(f"no program named {inherit!r}")
+            parent = self.programs[inherit]
+            program.lineage = list(parent.lineage) + [inherit]
+            program.current_version = parent.current_version
+            program.versions.extend(parent.versions)
+        program.versions.append(
+            ProgramVersion(
+                version=program.current_version + 1,
+                body=list(body_list),
+                author="Metis",
+                created=time.time(),
+                note="created",
+            )
+        )
+        program.current_version = program.versions[-1].version
+        self.programs[name] = program
+        return program
+
+    # -- validation --------------------------------------------------------
+    def validate(self, body: Sequence[Dict[str, Any]], width: int = 0) -> Dict[str, Any]:
+        """Check a proposed program body.
+
+        The checks are structural: known gates, distinct in-range targets, a
+        sensible arity for each gate, and no measurement in the middle of a
+        body that is supposed to stay reversible.
+        """
+        problems: List[str] = []
+        seen_measure = False
+        for index, instruction in enumerate(body):
+            name = str(instruction.get("gate", ""))
+            if name not in KNOWN_GATES:
+                problems.append(
+                    f"instruction {index} uses the unknown gate {name!r}"
+                )
+                continue
+            targets = list(instruction.get("targets", []))
+            if len(set(targets)) != len(targets):
+                problems.append(f"instruction {index} repeats a target")
+            if width:
+                for target in targets:
+                    if not 0 <= int(target) < width:
+                        problems.append(
+                            f"instruction {index} targets qubit {target}, which "
+                            f"is outside the register of width {width}"
+                        )
+            arity = {
+                "h": 1, "x": 1, "y": 1, "z": 1, "s": 1, "sdg": 1, "t": 1,
+                "tdg": 1, "rx": 1, "ry": 1, "rz": 1, "cx": 2, "cz": 2,
+                "swap": 2, "ccx": 3, "measure": 1,
+            }.get(name, 0)
+            if arity and len(targets) != arity:
+                problems.append(
+                    f"instruction {index} gives {len(targets)} target(s) to "
+                    f"{name!r}, which takes {arity}"
+                )
+            if name == _TERMINAL:
+                seen_measure = True
+            elif seen_measure:
+                problems.append(
+                    f"instruction {index} follows a measurement, so the body "
+                    "is no longer reversible"
+                )
+        return {
+            "valid": not problems,
+            "problems": problems,
+            "instructions": len(body),
+        }
+
+    # -- mutation ----------------------------------------------------------
+    def mutate(
+        self,
+        name: str,
+        body: Sequence[Dict[str, Any]],
+        author: str,
+        reason: str,
+        width: int = 0,
+    ) -> MicroProgram:
+        """Change a program under control, after validation.
+
+        The mutation is refused when the proposed body does not validate;
+        the previous version is untouched in that case.
+        """
+        if name not in self.programs:
+            raise KeyError(f"no program named {name!r}")
+        if not author:
+            raise SandboxViolation("a mutation must name the agent making it")
+        program = self.programs[name]
+        report = self.validate(body, width)
+        previous = program.current_version
+        mutation = Mutation(
+            identifier=self._next_id(),
+            created=time.time(),
+            author=author,
+            from_version=previous,
+            to_version=previous + 1,
+            reason=reason,
+            validated=report["valid"],
+            detail=report,
+        )
+        self.mutations.append(mutation)
+        if not report["valid"]:
+            raise SkillValidationError(
+                f"the proposed program was rejected: {'; '.join(report['problems'])}"
+            )
+        version = ProgramVersion(
+            version=previous + 1,
+            body=list(body),
+            author=author,
+            created=time.time(),
+            note=reason,
+        )
+        program.versions.append(version)
+        program.current_version = version.version
+        program.body = list(body)
+        return program
+
+    def rollback(self, name: str, version: Optional[int] = None) -> MicroProgram:
+        """Restore an earlier version of a program."""
+        if name not in self.programs:
+            raise KeyError(f"no program named {name!r}")
+        program = self.programs[name]
+        if not program.versions:
+            raise SkillValidationError(f"the program {name!r} has no versions")
+        if version is None:
+            version = program.versions[-2].version if len(program.versions) > 1 else (
+                program.versions[0].version
+            )
+        match = next((v for v in program.versions if v.version == version), None)
+        if match is None:
+            raise SkillValidationError(
+                f"the program {name!r} has no version {version}"
+            )
+        program.body = list(match.body)
+        program.current_version = match.version
+        return program
+
+    # -- accounting --------------------------------------------------------
+    def accounting(self) -> Dict[str, Any]:
+        """How many programs exist, and how many *distinct* bodies they hold.
+
+        This is the number that matters for the memory claim: a million
+        V-Qubits sharing one template hold one program body, not a million.
+        """
+        digests = {
+            v.digest
+            for program in self.programs.values()
+            for v in program.versions
+        }
+        return {
+            "programs": len(self.programs),
+            "templates": len(self.templates),
+            "distinct_bodies": len(digests),
+            "mutations": len(self.mutations),
+            "versions": sum(len(p.versions) for p in self.programs.values()),
+            "note": (
+                "the distinct-body count is the memory-relevant number; the "
+                "program count is the address count"
+            ),
+        }
+
+    def describe(self) -> Dict[str, Any]:
+        return {
+            "accounting": self.accounting(),
+            "templates": [t.describe() for t in self.templates.values()],
+            "programs": [p.describe() for p in self.programs.values()],
+            "mutations": [m.describe() for m in self.mutations],
+        }

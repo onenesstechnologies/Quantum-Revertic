@@ -1,0 +1,19 @@
+// User-defined functions, including a reversible one.
+//
+// The reversible function restores the state of the units it touched, so
+// calling it leaves the register exactly as it found it.
+
+fn apply_phase(theta: Float) -> Int {
+    return 1;
+}
+
+reversible fn touch(r: Qubit) -> Int {
+    gate x(r);
+    return 0;
+}
+
+register r: Int = 4 kind "uniform_product";
+
+gate x(r[0]);
+let size = r.size;
+touch(r[1]);

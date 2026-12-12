@@ -1,0 +1,30 @@
+# The Render blueprint for the Quantum Revertic MCP server.
+#
+# Render builds the image from the Dockerfile and serves it over HTTPS.  The
+# server's Streamable HTTP transport is what a remote client connects to;
+# the stdio transport remains available for local use.
+#
+# The service is public and the server is open by default, which is what an
+# open-source deployment wants.  Set VQUBIT_MCP_TOKEN as a secret to require
+# a bearer token.
+
+services:
+  - type: web
+    name: quantum-revertic-mcp
+    runtime: docker
+    dockerfilePath: ./Dockerfile
+    dockerContext: .
+    plan: starter
+    healthCheckPath: /health
+    autoDeploy: true
+    envVars:
+      - key: VQUBIT_STORAGE_ROOT
+        value: /storage
+      - key: VQUBIT_AUDIT_LOG
+        value: /storage/audit.jsonl
+      - key: VQUBIT_MCP_TOKEN
+        sync: false
+    disk:
+      name: vqubits-storage
+      mountPath: /storage
+      sizeGB: 10

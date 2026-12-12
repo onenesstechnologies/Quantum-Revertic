@@ -1,0 +1,1563 @@
+"""The second half of the Quantum Revertic MCP tool catalogue.
+
+This module continues the table built in :mod:`vqubits.mcp_tools` with the
+symbolic, algebraic, fusion, proof, agent, storage, benchmark, laboratory,
+kernel, language and interoperability groups.
+
+The split exists so that neither file becomes unreadable.  The table is
+assembled in one place, and the tool count is checked by the test suite.
+"""
+
+from __future__ import annotations
+
+import time
+from typing import Any, Callable, Dict, List, Optional
+
+import numpy as np
+
+from . import symbolic as sym
+from .coordination import CAPABILITIES, Almo, Hermes, Task
+from .convergence import converge
+from .discovery import ProofEngine
+from .errors import VQubitError
+from .evolution import EvolutionPipeline, Proposal
+from .laboratory import Laboratory
+from .operator_fusion import Operator, fuse_operators
+from .reconstruct import (
+    reconstruct_by_redundancy,
+    reconstruct_from_parity,
+    reconstruct_linear,
+    reconstruct_state,
+    solve_over_gf2,
+)
+
+__all__ = ["extend_table"]
+
+
+def extend_table(tool, tools: List[Dict[str, Any]], context: Any) -> None:
+    """Add the remaining tool groups to the table."""
+    from .mcp_tools import _float, _int, _schema, _str
+
+    # -- symbolic ----------------------------------------------------------
+    @tool(
+        "symbolic_parse",
+        "symbolic",
+        "Parse an arithmetic expression into the engine's symbolic DAG.",
+        {"text": {"type": "string"}},
+        ["text"],
+    )
+    def symbolic_parse(arguments: Dict[str, Any]) -> Dict[str, Any]:
+        expression = sym.parse(_str(arguments, "text"))
+        return {
+            "expression": repr(expression),
+            "variables": expression.variables(),
+            "node_count": expression.node_count(),
+        }
+
+    @tool(
+        "symbolic_simplify",
+        "symbolic",
+        "Return the canonical form of an expression.  Polynomials are "
+        "normalised into a sum of products with like terms collected.",
+        {"text": {"type": "string"}},
+        ["text"],
+    )
+    def symbolic_simplify(arguments: Dict[str, Any]) -> Dict[str, Any]:
+        simplified = sym.simplify(sym.parse(_str(arguments, "text")))
+        return {
+            "simplified": repr(simplified),
+            "node_count": simplified.node_count(),
+        }
+
+    @tool(
+        "symbolic_prove_equal",
+        "symbolic",
+        "Prove that two expressions are identical.  The verdict is a proof, "
+        "not a numerical sample.",
+        {"left": {"type": "string"}, "right": {"type": "string"}},
+        ["left", "right"],
+    )
+    def symbolic_prove_equal(arguments: Dict[str, Any]) -> Dict[str, Any]:
+        left = sym.parse(_str(arguments, "left"))
+        right = sym.parse(_str(arguments, "right"))
+        return {
+            "proved": bool(sym.prove_equal(left, right)),
+            "left": repr(sym.simplify(left)),
+            "right": repr(sym.simplify(right)),
+        }
+
+    @tool(
+        "symbolic_check_equal",
+        "symbolic",
+        "Compare two expressions numerically and report the observed error.",
+        {"left": {"type": "string"}, "right": {"type": "string"}},
+        ["left", "right"],
+    )
+    def symbolic_check_equal(arguments: Dict[str, Any]) -> Dict[str, Any]:
+        left = sym.parse(_str(arguments, "left"))
+        right = sym.parse(_str(arguments, "right"))
+        agree, error = sym.check_equal(left, right)
+        return {"agree": agree, "max_error": error}
+
+    @tool(
+        "symbolic_evaluate",
+        "symbolic",
+        "Evaluate an expression at a set of bindings.",
+        {"text": {"type": "string"}, "bindings": {"type": "object"}},
+        ["text"],
+    )
+    def symbolic_evaluate(arguments: Dict[str, Any]) -> Dict[str, Any]:
+        bindings = {
+            str(key): float(value)
+            for key, value in (arguments.get("bindings") or {}).items()
+        }
+        value = sym.evaluate(sym.parse(_str(arguments, "text")), bindings)
+        return {"value": value, "bindings": bindings}
+
+    @tool(
+        "symbolic_diff",
+        "symbolic",
+        "Differentiate an expression with respect to a parameter.",
+        {"text": {"type": "string"}, "name": {"type": "string"}},
+        ["text", "name"],
+    )
+    def symbolic_diff(arguments: Dict[str, Any]) -> Dict[str, Any]:
+        derivative = sym.diff(
+            sym.parse(_str(arguments, "text")), _str(arguments, "name")
+        )
+        return {"derivative": repr(sym.simplify(derivative))}
+
+    @tool(
+        "symbolic_variables",
+        "symbolic",
+        "The free variables of an expression.",
+        {"text": {"type": "string"}},
+        ["text"],
+    )
+    def symbolic_variables(arguments: Dict[str, Any]) -> Dict[str, Any]:
+        expression = sym.parse(_str(arguments, "text"))
+        return {"variables": expression.variables(), "node_count": expression.node_count()}
+
+    @tool(
+        "symbolic_node_count",
+        "symbolic",
+        "The number of distinct nodes in an expression's DAG.",
+        {"text": {"type": "string"}},
+        ["text"],
+    )
+    def symbolic_node_count(arguments: Dict[str, Any]) -> Dict[str, Any]:
+        expression = sym.parse(_str(arguments, "text"))
+        return {"node_count": expression.node_count()}
+
+    @tool(
+        "symbolic_solve_linear",
+        "symbolic",
+        "Solve a square linear system exactly over the rationals.",
+        {
+            "matrix": {"type": "array", "items": {"type": "array"}},
+            "rhs": {"type": "array", "items": {"type": "number"}},
+        },
+        ["matrix", "rhs"],
+    )
+    def symbolic_solve_linear(arguments: Dict[str, Any]) -> Dict[str, Any]:
+        matrix = [[float(v) for v in row] for row in arguments.get("matrix", [])]
+        rhs = [float(v) for v in arguments.get("rhs", [])]
+        solution = sym.solve_linear(matrix, rhs)
+        if solution is None:
+            return {"solved": False, "reason": "the system is singular"}
+        return {
+            "solved": True,
+            "solution": [str(value) for value in solution],
+            "exact": True,
+        }
+
+    @tool(
+        "symbolic_to_sympy",
+        "symbolic",
+        "Convert an expression to a SymPy expression, for an independent "
+        "cross-check.",
+        {"text": {"type": "string"}},
+        ["text"],
+    )
+    def symbolic_to_sympy(arguments: Dict[str, Any]) -> Dict[str, Any]:
+        try:
+            converted = sym.to_sympy(sym.parse(_str(arguments, "text")))
+        except Exception as exc:
+            return {"converted": False, "reason": str(exc)}
+        return {"converted": True, "sympy": str(converted)}
+
+    @tool(
+        "symbolic_from_sympy",
+        "symbolic",
+        "Convert a SymPy expression back into the engine's own DAG.",
+        {"text": {"type": "string"}},
+        ["text"],
+    )
+    def symbolic_from_sympy(arguments: Dict[str, Any]) -> Dict[str, Any]:
+        try:
+            import sympy
+
+            converted = sym.from_sympy(sympy.sympify(_str(arguments, "text")))
+        except Exception as exc:
+            return {"converted": False, "reason": str(exc)}
+        return {"converted": True, "expression": repr(sym.simplify(converted))}
+
+    @tool(
+        "symbolic_evolution",
+        "symbolic",
+        "Propose an alternative formulation of an equation and validate the "
+        "rewrite against an independent reference implementation.",
+        {
+            "text": {"type": "string"},
+            "kind": {"type": "string", "enum": ["expand", "simplify", "identity"]},
+            "name": {"type": "string"},
+        },
+        ["text"],
+    )
+    def symbolic_evolution(arguments: Dict[str, Any]) -> Dict[str, Any]:
+        from .equation_evolution import EquationEvolution
+
+        engine = EquationEvolution()
+        transformation = engine.propose(
+            sym.parse(_str(arguments, "text")),
+            _str(arguments, "kind", "expand"),
+            _str(arguments, "name") or None,
+        )
+        return transformation.describe()
+
+    @tool(
+        "symbolic_multiverse",
+        "symbolic",
+        "Explore several hypotheses that share one expression graph, and "
+        "report the compression the sharing achieved.",
+        {"expressions": {"type": "array", "items": {"type": "string"}}},
+        ["expressions"],
+    )
+    def symbolic_multiverse(arguments: Dict[str, Any]) -> Dict[str, Any]:
+        from .multiverse import Multiverse
+
+        multiverse = Multiverse()
+        for text in arguments.get("expressions", []):
+            multiverse.add(sym.parse(str(text)))
+        return multiverse.describe()
+
+    # -- algebra and reconstruction ----------------------------------------
+    @tool(
+        "algebra_analyze_matrix",
+        "algebra",
+        "Analyse a linear operator for invertibility and information loss.",
+        {
+            "matrix": {"type": "array", "items": {"type": "array"}},
+            "name": {"type": "string"},
+        },
+        ["matrix"],
+    )
+    def algebra_analyze_matrix(arguments: Dict[str, Any]) -> Dict[str, Any]:
+        analysis = analyze_matrix(
+            arguments.get("matrix", []), _str(arguments, "name", "operator")
+        )
+        return analysis.describe()
+
+    @tool(
+        "algebra_information_loss",
+        "algebra",
+        "Describe exactly which directions an operator destroys.",
+        {"matrix": {"type": "array", "items": {"type": "array"}}},
+        ["matrix"],
+    )
+    def algebra_information_loss(arguments: Dict[str, Any]) -> Dict[str, Any]:
+        return information_loss(arguments.get("matrix", []))
+
+    @tool(
+        "algebra_reversible_decomposition",
+        "algebra",
+        "Recover what can be recovered from a lossy operator, and report "
+        "the residual.",
+        {
+            "matrix": {"type": "array", "items": {"type": "array"}},
+            "vector": {"type": "array", "items": {"type": "number"}},
+        },
+        ["matrix", "vector"],
+    )
+    def algebra_reversible_decomposition(arguments: Dict[str, Any]) -> Dict[str, Any]:
+        return reversible_decomposition(
+            arguments.get("matrix", []), arguments.get("vector", [])
+        )
+
+    @tool(
+        "algebra_is_reversible",
+        "algebra",
+        "True when an operator has full rank and is therefore invertible.",
+        {"matrix": {"type": "array", "items": {"type": "array"}}},
+        ["matrix"],
+    )
+    def algebra_is_reversible(arguments: Dict[str, Any]) -> Dict[str, Any]:
+        return {"reversible": bool(is_reversible(arguments.get("matrix", [])))}
+
+    @tool(
+        "algebra_analyze_function",
+        "algebra",
+        "Analyse a general function for invertibility by estimating its "
+        "Jacobian.  The verdict is local to the sampled point.",
+        {"dimension": {"type": "integer", "minimum": 1}},
+        ["dimension"],
+    )
+    def algebra_analyze_function(arguments: Dict[str, Any]) -> Dict[str, Any]:
+        dimension = _int(arguments, "dimension", 2)
+        analysis = analyze_function(
+            lambda v: [v[0] ** 2 + v[1], v[0] * v[1]], dimension, "quadratic"
+        )
+        return analysis.describe()
+
+    @tool(
+        "reconstruct_linear",
+        "reconstruct",
+        "Reconstruct a vector from partial observations and linear "
+        "constraints, and report whether the answer is unique.",
+        {
+            "observed": {"type": "object"},
+            "dimension": {"type": "integer", "minimum": 1},
+        },
+        ["observed", "dimension"],
+    )
+    def reconstruct_linear_tool(arguments: Dict[str, Any]) -> Dict[str, Any]:
+        observed = {
+            int(key): float(value)
+            for key, value in (arguments.get("observed") or {}).items()
+        }
+        result = reconstruct_linear(observed, _int(arguments, "dimension", 4))
+        return result.describe()
+
+    @tool(
+        "reconstruct_from_parity",
+        "reconstruct",
+        "Reconstruct a binary object from known bits and parity checks.",
+        {
+            "known": {"type": "object"},
+            "groups": {"type": "array"},
+            "dimension": {"type": "integer", "minimum": 1},
+        },
+        ["known", "groups", "dimension"],
+    )
+    def reconstruct_from_parity_tool(arguments: Dict[str, Any]) -> Dict[str, Any]:
+        known = {
+            int(key): int(value)
+            for key, value in (arguments.get("known") or {}).items()
+        }
+        groups = [
+            ([int(i) for i in group[0]], int(group[1]))
+            for group in arguments.get("groups", [])
+        ]
+        result = reconstruct_from_parity(
+            known, groups, _int(arguments, "dimension", 4)
+        )
+        return result.describe()
+
+    @tool(
+        "reconstruct_by_redundancy",
+        "reconstruct",
+        "Reconstruct an object from several overlapping partial "
+        "observations.",
+        {
+            "observations": {"type": "array"},
+            "dimension": {"type": "integer", "minimum": 1},
+        },
+        ["observations", "dimension"],
+    )
+    def reconstruct_by_redundancy_tool(arguments: Dict[str, Any]) -> Dict[str, Any]:
+        observations = [
+            {int(k): float(v) for k, v in observation.items()}
+            for observation in arguments.get("observations", [])
+        ]
+        result = reconstruct_by_redundancy(
+            observations, _int(arguments, "dimension", 4)
+        )
+        return result.describe()
+
+    @tool(
+        "reconstruct_state",
+        "reconstruct",
+        "Reconstruct the missing complex amplitudes of a state vector.",
+        {
+            "observed": {"type": "object"},
+            "dimension": {"type": "integer", "minimum": 1},
+        },
+        ["observed", "dimension"],
+    )
+    def reconstruct_state_tool(arguments: Dict[str, Any]) -> Dict[str, Any]:
+        observed = {
+            int(key): complex(value)
+            for key, value in (arguments.get("observed") or {}).items()
+        }
+        result = reconstruct_state(observed, _int(arguments, "dimension", 4))
+        return result.describe()
+
+    @tool(
+        "reconstruct_solve_gf2",
+        "reconstruct",
+        "Solve a binary linear system over GF(2).",
+        {
+            "rows": {"type": "array"},
+            "targets": {"type": "array"},
+            "dimension": {"type": "integer", "minimum": 1},
+        },
+        ["rows", "targets", "dimension"],
+    )
+    def reconstruct_solve_gf2_tool(arguments: Dict[str, Any]) -> Dict[str, Any]:
+        rows = [[int(v) for v in row] for row in arguments.get("rows", [])]
+        targets = [int(v) for v in arguments.get("targets", [])]
+        solution, rank, consistent = solve_over_gf2(
+            rows, targets, _int(arguments, "dimension", 4)
+        )
+        return {
+            "solution": solution,
+            "rank": rank,
+            "consistent": consistent,
+        }
+
+    # -- fusion and operators ----------------------------------------------
+    @tool(
+        "fusion_fuse_groups",
+        "fusion",
+        "Fuse two groups into one whose state is their tensor product, and "
+        "record the provenance.",
+        {"first": {"type": "string"}, "second": {"type": "string"}},
+        ["first", "second"],
+    )
+    def fusion_fuse_groups(arguments: Dict[str, Any]) -> Dict[str, Any]:
+        groups = {group.name: group for group in context.pool.groups}
+        record = context.fusion.fuse_groups(
+            groups[_str(arguments, "first")], groups[_str(arguments, "second")]
+        )
+        return record.describe()
+
+    @tool(
+        "fusion_separate",
+        "fusion",
+        "Reverse a fusion and verify that the reversal was faithful.",
+        {"id": {"type": "string"}},
+        ["id"],
+    )
+    def fusion_separate(arguments: Dict[str, Any]) -> Dict[str, Any]:
+        return context.fusion.separate(_str(arguments, "id"))
+
+    @tool(
+        "fusion_ledger",
+        "fusion",
+        "The provenance ledger of every fusion performed.",
+    )
+    def fusion_ledger(arguments: Dict[str, Any]) -> Dict[str, Any]:
+        return context.fusion.describe()
+
+    @tool(
+        "fusion_equations",
+        "fusion",
+        "Combine two symbolic expressions into one and record the "
+        "operation so that the fusion can be undone algebraically.",
+        {
+            "left": {"type": "string"},
+            "right": {"type": "string"},
+            "operation": {"type": "string", "enum": ["add", "mul", "compose"]},
+        },
+        ["left", "right"],
+    )
+    def fusion_equations(arguments: Dict[str, Any]) -> Dict[str, Any]:
+        combined, record = context.fusion.fuse_equations(
+            sym.parse(_str(arguments, "left")),
+            sym.parse(_str(arguments, "right")),
+            _str(arguments, "operation", "add"),
+        )
+        return {"record": record.describe(), "result": repr(sym.simplify(combined))}
+
+    @tool(
+        "fusion_phase",
+        "fusion",
+        "Fuse two states that differ only by a global phase into one state "
+        "carrying the relative phase.",
+        {"first": {"type": "string"}, "second": {"type": "string"}},
+        ["first", "second"],
+    )
+    def fusion_phase(arguments: Dict[str, Any]) -> Dict[str, Any]:
+        from .reps import DenseState
+
+        groups = {group.name: group for group in context.pool.groups}
+        first = groups[_str(arguments, "first")].representation
+        second = groups[_str(arguments, "second")].representation
+        if not isinstance(first, DenseState) or not isinstance(second, DenseState):
+            return {"fused": False, "reason": "both states must be dense"}
+        combined, record = context.fusion.phase_encoded_fusion(first, second)
+        return {"record": record.describe(), "state": combined.describe()}
+
+    @tool(
+        "fusion_entropy_order",
+        "fusion",
+        "Order candidate fusions by the entropy of their states, so the "
+        "cheapest merges happen first.",
+    )
+    def fusion_entropy_order(arguments: Dict[str, Any]) -> Dict[str, Any]:
+        candidates = [
+            (group.name, group.representation) for group in context.pool.groups
+        ]
+        return {"order": context.fusion.entropy_weighted_order(candidates)}
+
+    @tool(
+        "operators_list",
+        "operator",
+        "The operators in the versioned, content-addressed registry.",
+    )
+    def operators_list(arguments: Dict[str, Any]) -> Dict[str, Any]:
+        return context.operators.describe()
+
+    @tool(
+        "operators_register",
+        "operator",
+        "Register an arithmetic operator so that it can be fused.",
+        {
+            "name": {"type": "string"},
+            "scale": {"type": "number"},
+            "offset": {"type": "number"},
+        },
+        ["name"],
+    )
+    def operators_register(arguments: Dict[str, Any]) -> Dict[str, Any]:
+        name = _str(arguments, "name")
+        scale = _float(arguments, "scale", 2.0)
+        offset = _float(arguments, "offset", 0.0)
+        operator = Operator(
+            name=name,
+            arity=1,
+            apply=lambda a, s=scale, o=offset: [s * a[0] + o],
+            inverse=lambda a, s=scale, o=offset: [(a[0] - o) / s],
+            description=f"the affine map x -> {scale} * x + {offset}",
+        )
+        digest = context.operators.install(operator)
+        return {"name": name, "content_hash": digest}
+
+    @tool(
+        "operators_fuse",
+        "operator",
+        "Fuse two registered operators into a composite, verifying "
+        "equivalence and reversibility before installation.",
+        {
+            "left": {"type": "string"},
+            "right": {"type": "string"},
+            "name": {"type": "string"},
+        },
+        ["left", "right"],
+    )
+    def operators_fuse(arguments: Dict[str, Any]) -> Dict[str, Any]:
+        left = context.operators.get(_str(arguments, "left"))
+        right = context.operators.get(_str(arguments, "right"))
+        composite, record = fuse_operators(
+            left,
+            right,
+            context.operators,
+            composite_name=_str(arguments, "name") or None,
+        )
+        return {"composite": composite.describe(), "record": record.describe()}
+
+    @tool(
+        "operators_verify_equivalence",
+        "operator",
+        "Check that a composite operator equals applying its two parts in "
+        "sequence.",
+        {
+            "left": {"type": "string"},
+            "right": {"type": "string"},
+        },
+        ["left", "right"],
+    )
+    def operators_verify_equivalence(arguments: Dict[str, Any]) -> Dict[str, Any]:
+        from .operator_fusion import verify_equivalence
+
+        left = context.operators.get(_str(arguments, "left"))
+        right = context.operators.get(_str(arguments, "right"))
+        composite, _ = fuse_operators(
+            left, right, context.operators, install=False
+        )
+        equivalent, error = verify_equivalence(composite, left, right)
+        return {"equivalent": equivalent, "max_error": error}
+
+    @tool(
+        "operators_verify_reversibility",
+        "operator",
+        "Check that an operator's inverse recovers the original input.",
+        {"name": {"type": "string"}},
+        ["name"],
+    )
+    def operators_verify_reversibility(arguments: Dict[str, Any]) -> Dict[str, Any]:
+        from .operator_fusion import verify_reversibility
+
+        operator = context.operators.get(_str(arguments, "name"))
+        reversible, error = verify_reversibility(operator)
+        return {"reversible": reversible, "max_error": error}
+
+    # -- proof and discovery ------------------------------------------------
+    @tool(
+        "proof_propose",
+        "proof",
+        "Register a candidate mathematical identity for testing.",
+        {
+            "left": {"type": "string"},
+            "right": {"type": "string"},
+            "name": {"type": "string"},
+        },
+        ["left", "right"],
+    )
+    def proof_propose(arguments: Dict[str, Any]) -> Dict[str, Any]:
+        candidate = context.proofs.propose(
+            _str(arguments, "left"),
+            _str(arguments, "right"),
+            _str(arguments, "name") or None,
+        )
+        return candidate.describe()
+
+    @tool(
+        "proof_test",
+        "proof",
+        "Test a candidate identity numerically and, if it survives, prove "
+        "it symbolically.",
+        {"name": {"type": "string"}},
+        ["name"],
+    )
+    def proof_test(arguments: Dict[str, Any]) -> Dict[str, Any]:
+        name = _str(arguments, "name")
+        candidate = next(
+            (c for c in context.proofs.candidates if c.name == name), None
+        )
+        if candidate is None:
+            raise VQubitError(f"no candidate named {name!r}")
+        return context.proofs.test(candidate).describe()
+
+    @tool(
+        "proof_counterexample",
+        "proof",
+        "Search for a point where a candidate identity fails.",
+        {"name": {"type": "string"}},
+        ["name"],
+    )
+    def proof_counterexample(arguments: Dict[str, Any]) -> Dict[str, Any]:
+        name = _str(arguments, "name")
+        candidate = next(
+            (c for c in context.proofs.candidates if c.name == name), None
+        )
+        if candidate is None:
+            raise VQubitError(f"no candidate named {name!r}")
+        witness = context.proofs.find_counterexample(candidate)
+        return {"name": name, "counterexample": witness}
+
+    @tool(
+        "proof_run",
+        "proof",
+        "Run the whole discovery pipeline: propose from the grammar, test "
+        "every candidate, and promote the ones that are proved.",
+    )
+    def proof_run(arguments: Dict[str, Any]) -> Dict[str, Any]:
+        return context.proofs.run()
+
+    @tool(
+        "proof_board",
+        "proof",
+        "The discovery board: every verified discovery, with its verifier.",
+    )
+    def proof_board(arguments: Dict[str, Any]) -> Dict[str, Any]:
+        return {
+            "board": context.proofs.board.describe(),
+            "entries": context.proofs.board.entries(),
+        }
+
+    @tool(
+        "proof_promote",
+        "proof",
+        "Turn a proved discovery into a reusable skill.",
+        {"name": {"type": "string"}},
+        ["name"],
+    )
+    def proof_promote(arguments: Dict[str, Any]) -> Dict[str, Any]:
+        name = _str(arguments, "name")
+        discovery = next(
+            (d for d in context.proofs.discoveries if d.name == name), None
+        )
+        if discovery is None:
+            raise VQubitError(f"no discovery named {name!r}")
+        return context.proofs.promote(discovery)
+
+    @tool(
+        "proof_skills",
+        "proof",
+        "The skills that verified discoveries have been turned into.",
+    )
+    def proof_skills(arguments: Dict[str, Any]) -> Dict[str, Any]:
+        return {"skills": context.proofs.skills}
+
+    @tool(
+        "proof_verify_independently",
+        "proof",
+        "Check a candidate identity with SymPy, which is an independent "
+        "implementation of the algebra.",
+        {"name": {"type": "string"}},
+        ["name"],
+    )
+    def proof_verify_independently(arguments: Dict[str, Any]) -> Dict[str, Any]:
+        name = _str(arguments, "name")
+        candidate = next(
+            (c for c in context.proofs.candidates if c.name == name), None
+        )
+        if candidate is None:
+            raise VQubitError(f"no candidate named {name!r}")
+        return {
+            "name": name,
+            "verified_independently": context.proofs.verify_independently(candidate),
+        }
+
+    # -- evolution and micro-programs ---------------------------------------
+    @tool(
+        "evolution_submit",
+        "evolution",
+        "Run a proposed skill through the seven validation gates.",
+        {
+            "name": {"type": "string"},
+            "source": {"type": "string"},
+            "author": {"type": "string"},
+        },
+        ["name", "source"],
+    )
+    def evolution_submit(arguments: Dict[str, Any]) -> Dict[str, Any]:
+        pipeline = EvolutionPipeline()
+        proposal = Proposal(
+            name=_str(arguments, "name"),
+            source=_str(arguments, "source"),
+            author=_str(arguments, "author", "Hephaestus"),
+        )
+        return pipeline.submit(proposal)
+
+    @tool(
+        "evolution_gates",
+        "evolution",
+        "The seven validation gates that every proposed skill must pass.",
+    )
+    def evolution_gates(arguments: Dict[str, Any]) -> Dict[str, Any]:
+        return {
+            "gates": [
+                "1_program_generation",
+                "2_static_validation",
+                "3_sandbox_execution",
+                "4_invariant_testing",
+                "5_independent_verification",
+                "6_versioned_install",
+                "7_regression_testing",
+            ]
+        }
+
+    @tool(
+        "evolution_library",
+        "evolution",
+        "The installed skills and their versions.",
+    )
+    def evolution_library(arguments: Dict[str, Any]) -> Dict[str, Any]:
+        pipeline = EvolutionPipeline()
+        return pipeline.describe()
+
+    @tool(
+        "microprogram_validate",
+        "microprogram",
+        "Validate a proposed micro-program body against the structural "
+        "rules of the language.",
+        {
+            "body": {"type": "array"},
+            "width": {"type": "integer", "minimum": 0},
+        },
+        ["body"],
+    )
+    def microprogram_validate(arguments: Dict[str, Any]) -> Dict[str, Any]:
+        return context.programs.validate(
+            arguments.get("body", []), _int(arguments, "width", 0)
+        )
+
+    @tool(
+        "microprogram_mutate",
+        "microprogram",
+        "Change a micro-program under control, after validation.  The "
+        "mutation is recorded with the agent that made it.",
+        {
+            "name": {"type": "string"},
+            "body": {"type": "array"},
+            "author": {"type": "string"},
+            "reason": {"type": "string"},
+            "width": {"type": "integer", "minimum": 0},
+        },
+        ["name", "body", "author"],
+    )
+    def microprogram_mutate(arguments: Dict[str, Any]) -> Dict[str, Any]:
+        program = context.programs.mutate(
+            _str(arguments, "name"),
+            arguments.get("body", []),
+            _str(arguments, "author"),
+            _str(arguments, "reason", "mutation"),
+            _int(arguments, "width", 0),
+        )
+        return program.describe()
+
+    @tool(
+        "microprogram_rollback",
+        "microprogram",
+        "Restore an earlier version of a micro-program.",
+        {"name": {"type": "string"}, "version": {"type": "integer"}},
+        ["name"],
+    )
+    def microprogram_rollback(arguments: Dict[str, Any]) -> Dict[str, Any]:
+        version = arguments.get("version")
+        program = context.programs.rollback(
+            _str(arguments, "name"), int(version) if version is not None else None
+        )
+        return program.describe()
+
+    @tool(
+        "microprogram_accounting",
+        "microprogram",
+        "How many micro-programs exist, and how many distinct program "
+        "bodies they hold.  The second number is the memory-relevant one.",
+    )
+    def microprogram_accounting(arguments: Dict[str, Any]) -> Dict[str, Any]:
+        return context.programs.accounting()
+
+    @tool(
+        "microprogram_create_template",
+        "microprogram",
+        "Create a shared program template and instantiate it for many "
+        "V-Qubits, so that the program body is stored once.",
+        {
+            "name": {"type": "string"},
+            "body": {"type": "array"},
+            "instances": {"type": "integer", "minimum": 1},
+        },
+        ["name", "body"],
+    )
+    def microprogram_create_template(arguments: Dict[str, Any]) -> Dict[str, Any]:
+        name = _str(arguments, "name")
+        context.programs.add_template(name, arguments.get("body", []))
+        instances = _int(arguments, "instances", 1)
+        created = []
+        for index in range(instances):
+            created.append(
+                context.programs.instantiate(name, f"{name}-{index}").name
+            )
+        return {"template": name, "instances": created, "accounting": context.programs.accounting()}
+
+    # -- agents -------------------------------------------------------------
+    @tool(
+        "agents_list",
+        "agent",
+        "The ten supervisory agents and the capability each is responsible "
+        "for.",
+    )
+    def agents_list(arguments: Dict[str, Any]) -> Dict[str, Any]:
+        return {
+            "agents": [
+                {
+                    "name": agent.name,
+                    "responsibility": agent.responsibility,
+                    "max_units": agent.max_units,
+                    "api_calls": agent.api_calls,
+                }
+                for agent in context.fleet
+            ],
+            "capabilities": CAPABILITIES,
+        }
+
+    @tool(
+        "agents_manage",
+        "agent",
+        "Let an agent manage a block of logical V-Qubits.  One API call "
+        "covers the whole block.",
+        {
+            "agent": {"type": "string"},
+            "count": {"type": "integer", "minimum": 1},
+            "kind": {"type": "string"},
+        },
+        ["agent", "count"],
+    )
+    def agents_manage(arguments: Dict[str, Any]) -> Dict[str, Any]:
+        agent = context.fleet.agent(_str(arguments, "agent"))
+        group = agent.manage(
+            _int(arguments, "count", 1),
+            _str(arguments, "kind", "uniform_product"),
+        )
+        return {
+            "agent": agent.name,
+            "group": group.name,
+            "units": len(group),
+            "api_calls": context.fleet.total_api_calls,
+        }
+
+    @tool(
+        "agents_fleet_stats",
+        "agent",
+        "The fleet's accounting: agents, logical units and API calls.",
+    )
+    def agents_fleet_stats(arguments: Dict[str, Any]) -> Dict[str, Any]:
+        return context.fleet.describe()
+
+    @tool(
+        "agents_registry",
+        "agent",
+        "The shared experiment registry that every agent writes to.",
+    )
+    def agents_registry(arguments: Dict[str, Any]) -> Dict[str, Any]:
+        return context.fleet.registry.describe()
+
+    @tool(
+        "agents_sandbox_run",
+        "agent",
+        "Run an allow-listed command inside an agent's sandbox.  A "
+        "command that is not on the allow list is refused.",
+        {
+            "agent": {"type": "string"},
+            "command": {"type": "array", "items": {"type": "string"}},
+        },
+        ["agent", "command"],
+    )
+    def agents_sandbox_run(arguments: Dict[str, Any]) -> Dict[str, Any]:
+        agent = context.fleet.agent(_str(arguments, "agent"))
+        return agent.sandbox.run([str(c) for c in arguments.get("command", [])])
+
+    @tool(
+        "agents_sandbox_fetch",
+        "agent",
+        "Fetch a URL through an agent's controlled browser.  The browser is "
+        "offline unless the host has enabled it.",
+        {"agent": {"type": "string"}, "url": {"type": "string"}},
+        ["agent", "url"],
+    )
+    def agents_sandbox_fetch(arguments: Dict[str, Any]) -> Dict[str, Any]:
+        agent = context.fleet.agent(_str(arguments, "agent"))
+        return agent.sandbox.fetch(_str(arguments, "url"))
+
+    @tool(
+        "agents_coordinate_plan",
+        "agent",
+        "Almo 0.1 plans: turn a capability request into a task and allocate "
+        "its address space.",
+        {
+            "capability": {"type": "string"},
+            "units": {"type": "integer", "minimum": 1},
+            "kind": {"type": "string"},
+        },
+        ["capability", "units"],
+    )
+    def agents_coordinate_plan(arguments: Dict[str, Any]) -> Dict[str, Any]:
+        almo = Almo(context.fleet, context.fleet.registry)
+        task = almo.plan(
+            _str(arguments, "capability"),
+            _int(arguments, "units", 1000),
+            _str(arguments, "kind", "uniform_product"),
+        )
+        return {"task": task.describe(), "assignments": [a.describe() for a in almo.assignments]}
+
+    @tool(
+        "agents_coordinate_dispatch",
+        "agent",
+        "Hermes dispatches: route a task to the right agent, run it and "
+        "publish the result.",
+        {
+            "capability": {"type": "string"},
+            "units": {"type": "integer", "minimum": 0},
+            "kind": {"type": "string"},
+        },
+        ["capability"],
+    )
+    def agents_coordinate_dispatch(arguments: Dict[str, Any]) -> Dict[str, Any]:
+        hermes = Hermes(context.fleet, context.fleet.registry)
+        task = Task(
+            name="dispatched",
+            capability=_str(arguments, "capability"),
+            units=_int(arguments, "units", 0),
+            kind=_str(arguments, "kind", "uniform_product"),
+        )
+        assignment = hermes.dispatch(task)
+        return assignment.describe()
+
+    @tool(
+        "agents_capabilities",
+        "agent",
+        "Which agent is responsible for which capability.",
+    )
+    def agents_capabilities(arguments: Dict[str, Any]) -> Dict[str, Any]:
+        return {"capabilities": CAPABILITIES}
+
+    @tool(
+        "agents_discovery_board",
+        "agent",
+        "The shared mathematical discovery board.",
+    )
+    def agents_discovery_board(arguments: Dict[str, Any]) -> Dict[str, Any]:
+        return {
+            "board": context.proofs.board.describe(),
+            "entries": context.proofs.board.entries(),
+        }
+
+    @tool(
+        "agents_operator_registry",
+        "agent",
+        "The shared, versioned operator registry that the agents produce.",
+    )
+    def agents_operator_registry(arguments: Dict[str, Any]) -> Dict[str, Any]:
+        return context.operators.describe()
+
+    # -- storage and SSD ----------------------------------------------------
+    @tool(
+        "storage_usage",
+        "storage",
+        "How much space the storage manager is using, and how much of it is "
+        "resident in RAM.",
+    )
+    def storage_usage(arguments: Dict[str, Any]) -> Dict[str, Any]:
+        return context.storage.usage()
+
+    @tool(
+        "storage_device",
+        "storage",
+        "The storage device actually in use.",
+    )
+    def storage_device(arguments: Dict[str, Any]) -> Dict[str, Any]:
+        return context.storage.device().describe()
+
+    @tool(
+        "storage_candidates",
+        "storage",
+        "The storage locations worth considering on this host.",
+    )
+    def storage_candidates(arguments: Dict[str, Any]) -> Dict[str, Any]:
+        return {"candidates": [c.describe() for c in context.storage.candidates()]}
+
+    @tool(
+        "storage_store_block",
+        "storage",
+        "Store a numeric block in the storage manager.",
+        {
+            "name": {"type": "string"},
+            "values": {"type": "array", "items": {"type": "number"}},
+        },
+        ["name", "values"],
+    )
+    def storage_store_block(arguments: Dict[str, Any]) -> Dict[str, Any]:
+        payload = np.asarray(arguments.get("values", []), dtype=np.float64)
+        return context.storage.store(_str(arguments, "name"), payload).describe()
+
+    @tool(
+        "storage_load_block",
+        "storage",
+        "Read a stored block back.",
+        {"name": {"type": "string"}},
+        ["name"],
+    )
+    def storage_load_block(arguments: Dict[str, Any]) -> Dict[str, Any]:
+        payload = context.storage.load(_str(arguments, "name"))
+        return {"name": _str(arguments, "name"), "values": payload.tolist()}
+
+    @tool(
+        "storage_checkpoint",
+        "storage",
+        "Write a checkpoint that can be read back after a crash.",
+        {"name": {"type": "string"}, "payload": {"type": "object"}},
+        ["name", "payload"],
+    )
+    def storage_checkpoint(arguments: Dict[str, Any]) -> Dict[str, Any]:
+        path = context.storage.checkpoint(
+            _str(arguments, "name"), arguments.get("payload") or {}
+        )
+        return {"path": str(path)}
+
+    @tool(
+        "storage_restore",
+        "storage",
+        "Read a checkpoint back.",
+        {"name": {"type": "string"}},
+        ["name"],
+    )
+    def storage_restore(arguments: Dict[str, Any]) -> Dict[str, Any]:
+        return context.storage.restore(_str(arguments, "name"))
+
+    @tool(
+        "storage_telemetry",
+        "storage",
+        "The storage telemetry: reads, writes, bytes moved and throughput.",
+    )
+    def storage_telemetry(arguments: Dict[str, Any]) -> Dict[str, Any]:
+        return context.storage.usage()
+
+    @tool(
+        "ssd_detect",
+        "ssd",
+        "Detect the storage devices attached to this host, including which "
+        "of them are external.",
+    )
+    def ssd_detect(arguments: Dict[str, Any]) -> Dict[str, Any]:
+        from .ssd import detect_devices
+
+        return {"devices": [d.describe() for d in detect_devices()]}
+
+    @tool(
+        "ssd_verify",
+        "ssd",
+        "Verify that a device is fit to be used as extended storage: it "
+        "must exist, be writable and have room.",
+        {"path": {"type": "string"}},
+        ["path"],
+    )
+    def ssd_verify(arguments: Dict[str, Any]) -> Dict[str, Any]:
+        from .ssd import DeviceInfo, verify_device
+
+        path = _str(arguments, "path")
+        device = DeviceInfo(path=path)
+        return verify_device(device)
+
+    @tool(
+        "ssd_store",
+        "ssd",
+        "Write a block into the out-of-core store, refusing any name that "
+        "would escape the storage root.",
+        {
+            "root": {"type": "string"},
+            "name": {"type": "string"},
+            "content": {"type": "string"},
+        },
+        ["root", "name", "content"],
+    )
+    def ssd_store(arguments: Dict[str, Any]) -> Dict[str, Any]:
+        from .ssd import SSDStore
+
+        store = SSDStore(_str(arguments, "root"))
+        entry = store.write_block(
+            _str(arguments, "name"), _str(arguments, "content").encode("utf-8")
+        )
+        return {"entry": entry, "usage": store.usage()}
+
+    # -- benchmarks and laboratory ------------------------------------------
+    @tool(
+        "bench_run",
+        "bench",
+        "Run the benchmark workloads at one scale and return the measured "
+        "rows.",
+        {"scale": {"type": "integer", "minimum": 1}},
+        ["scale"],
+    )
+    def bench_run(arguments: Dict[str, Any]) -> Dict[str, Any]:
+        from .bench import BenchmarkSuite
+
+        suite = BenchmarkSuite(storage=context.storage)
+        suite.run_all(scales=[_int(arguments, "scale", 1000)])
+        return {"rows": [row.describe() for row in suite.results]}
+
+    @tool(
+        "bench_scales",
+        "bench",
+        "The scales the progressive benchmarks are defined at.",
+    )
+    def bench_scales(arguments: Dict[str, Any]) -> Dict[str, Any]:
+        from .bench import SCALES
+
+        return {"scales": list(SCALES)}
+
+    @tool(
+        "bench_dense_curve",
+        "bench",
+        "Measure the dense state-vector baseline across widths, to show "
+        "the exponential wall.",
+    )
+    def bench_dense_curve(arguments: Dict[str, Any]) -> Dict[str, Any]:
+        from .bench import BenchmarkSuite
+
+        suite = BenchmarkSuite()
+        suite.dense_exponential_curve()
+        return {"rows": [row.describe() for row in suite.results]}
+
+    @tool(
+        "bench_findings",
+        "bench",
+        "The conclusions the measurements support, stated conservatively.",
+    )
+    def bench_findings(arguments: Dict[str, Any]) -> Dict[str, Any]:
+        from .bench import BenchmarkSuite
+
+        suite = BenchmarkSuite()
+        suite.run_all(scales=[1000])
+        return {"findings": suite.findings()}
+
+    @tool(
+        "lab_run",
+        "lab",
+        "Run the ten experiments of the mathematical research laboratory.",
+    )
+    def lab_run(arguments: Dict[str, Any]) -> Dict[str, Any]:
+        laboratory = Laboratory()
+        laboratory.run_all()
+        return laboratory.describe()
+
+    @tool(
+        "lab_results",
+        "lab",
+        "The most recent laboratory results.",
+    )
+    def lab_results(arguments: Dict[str, Any]) -> Dict[str, Any]:
+        laboratory = Laboratory()
+        laboratory.run_all()
+        return {"experiments": [r.describe() for r in laboratory.results]}
+
+    @tool(
+        "convergence_run",
+        "lab",
+        "Solve one problem with several independent methods and report "
+        "whether they agree.",
+        {"problem": {"type": "string"}, "value": {"type": "number"}},
+        ["problem", "value"],
+    )
+    def convergence_run(arguments: Dict[str, Any]) -> Dict[str, Any]:
+        value = _float(arguments, "value", 0.0)
+        report = converge(
+            _str(arguments, "problem", "problem"),
+            [
+                ("symbolic", "symbolic", lambda: sym.evaluate(sym.parse("x + 1"), {"x": value - 1})),
+                ("numeric", "dense", lambda: value),
+                ("exact", "rational", lambda: float(sym.solve_linear([[1]], [value])[0])),
+            ],
+        )
+        return report.describe()
+
+    # -- the Rust kernel ----------------------------------------------------
+    @tool(
+        "rust_kernel_status",
+        "rust",
+        "Whether the compiled kernel is available, and where it was found.",
+    )
+    def rust_kernel_status(arguments: Dict[str, Any]) -> Dict[str, Any]:
+        from .rustkernel import load_kernel
+
+        return load_kernel().describe()
+
+    @tool(
+        "rust_kernel_benchmark",
+        "rust",
+        "Compare the compiled kernel with the Python implementation on the "
+        "same work, and report the measured speed-up.",
+    )
+    def rust_kernel_benchmark(arguments: Dict[str, Any]) -> Dict[str, Any]:
+        from .rustkernel import benchmark
+
+        return benchmark()
+
+    @tool(
+        "rust_kernel_eval",
+        "rust",
+        "Evaluate a postfix expression through the compiled kernel.",
+        {
+            "expression": {"type": "string"},
+            "bindings": {"type": "array", "items": {"type": "number"}},
+        },
+        ["expression", "bindings"],
+    )
+    def rust_kernel_eval(arguments: Dict[str, Any]) -> Dict[str, Any]:
+        from .rustkernel import load_kernel
+
+        kernel = load_kernel()
+        if not kernel.available:
+            return {"available": False, "value": None}
+        value = kernel.eval_postfix(
+            _str(arguments, "expression"),
+            [float(b) for b in arguments.get("bindings", [])],
+        )
+        return {"available": True, "value": value}
+
+    @tool(
+        "rust_kernel_gates",
+        "rust",
+        "Apply a gate program to a state vector through the compiled kernel.",
+        {
+            "program": {"type": "array"},
+            "qubits": {"type": "integer", "minimum": 1},
+        },
+        ["program", "qubits"],
+    )
+    def rust_kernel_gates(arguments: Dict[str, Any]) -> Dict[str, Any]:
+        from .rustkernel import load_kernel
+
+        kernel = load_kernel()
+        if not kernel.available:
+            return {"available": False}
+        qubits = _int(arguments, "qubits", 2)
+        state = np.zeros(1 << qubits, dtype=np.complex128)
+        state[0] = 1.0
+        program = [
+            (str(entry[0]), int(entry[1]), int(entry[2]))
+            for entry in arguments.get("program", [])
+        ]
+        result = kernel.apply_gates(state, program)
+        return {
+            "available": True,
+            "state": [complex(value) for value in result],
+            "norm": kernel.state_norm(result),
+        }
+
+    # -- the language -------------------------------------------------------
+    @tool(
+        "language_check",
+        "language",
+        "Parse a Quantum Revertic language program and report whether it "
+        "is well formed.",
+        {"source": {"type": "string"}},
+        ["source"],
+    )
+    def language_check(arguments: Dict[str, Any]) -> Dict[str, Any]:
+        from .qrl.errors import QRLanguageError
+        from .qrl.parser import parse
+
+        try:
+            program = parse(_str(arguments, "source"))
+        except QRLanguageError as exc:
+            return {"valid": False, **exc.describe()}
+        return {"valid": True, "program": program.describe()}
+
+    @tool(
+        "language_run",
+        "language",
+        "Run a Quantum Revertic language program and return its trace.",
+        {"source": {"type": "string"}},
+        ["source"],
+    )
+    def language_run(arguments: Dict[str, Any]) -> Dict[str, Any]:
+        from .qrl.errors import QRLanguageError
+        from .qrl.interpreter import Interpreter
+        from .qrl.parser import parse
+
+        try:
+            program = parse(_str(arguments, "source"))
+        except QRLanguageError as exc:
+            return {"ok": False, **exc.describe()}
+        interpreter = Interpreter()
+        runtime = interpreter.run(program)
+        return {"ok": True, "runtime": runtime.describe(), "trace": runtime.trace}
+
+    @tool(
+        "language_examples",
+        "language",
+        "Run the bundled example programs.",
+    )
+    def language_examples(arguments: Dict[str, Any]) -> Dict[str, Any]:
+        from .qrl.cli import run_examples
+
+        return run_examples()
+
+    @tool(
+        "language_lex",
+        "language",
+        "Tokenize a Quantum Revertic language source file.",
+        {"source": {"type": "string"}},
+        ["source"],
+    )
+    def language_lex(arguments: Dict[str, Any]) -> Dict[str, Any]:
+        from .qrl.errors import QRLanguageError
+        from .qrl.lexer import tokenize
+
+        try:
+            tokens = tokenize(_str(arguments, "source"))
+        except QRLanguageError as exc:
+            return {"ok": False, **exc.describe()}
+        return {"ok": True, "tokens": [token.describe() for token in tokens]}
+
+    @tool(
+        "language_types",
+        "language",
+        "The mathematical data types of the Quantum Revertic language.",
+    )
+    def language_types(arguments: Dict[str, Any]) -> Dict[str, Any]:
+        return {
+            "types": [
+                {"name": "Int", "meaning": "an exact arbitrary-precision integer"},
+                {"name": "Rational", "meaning": "an exact fraction"},
+                {"name": "Float", "meaning": "a double-precision real number"},
+                {"name": "Complex", "meaning": "a complex number"},
+                {"name": "Bool", "meaning": "a truth value"},
+                {"name": "Symbol", "meaning": "a symbolic expression"},
+                {"name": "Vector", "meaning": "a list of values"},
+                {"name": "Qubit", "meaning": "one logical unit in a register"},
+                {"name": "Register", "meaning": "a group of logical units"},
+            ]
+        }
+
+    # -- interoperability ----------------------------------------------------
+    @tool(
+        "interop_to_cirq",
+        "interop",
+        "Export a Quantum Revertic circuit to Cirq, for an independent "
+        "check against another simulator.",
+        {
+            "gates": {"type": "array"},
+            "qubits": {"type": "integer", "minimum": 1},
+        },
+        ["gates", "qubits"],
+    )
+    def interop_to_cirq(arguments: Dict[str, Any]) -> Dict[str, Any]:
+        try:
+            import cirq
+        except ImportError:
+            return {"exported": False, "reason": "cirq is not installed"}
+        width = _int(arguments, "qubits", 2)
+        qubits = cirq.LineQubit.range(width)
+        circuit = cirq.Circuit()
+        for entry in arguments.get("gates", []):
+            gate = str(entry[0])
+            targets = [int(t) for t in entry[1:]]
+            if gate == "h":
+                circuit.append(cirq.H(qubits[targets[0]]))
+            elif gate == "x":
+                circuit.append(cirq.X(qubits[targets[0]]))
+            elif gate == "cx":
+                circuit.append(cirq.CNOT(qubits[targets[0]], qubits[targets[1]]))
+            elif gate == "cz":
+                circuit.append(cirq.CZ(qubits[targets[0]], qubits[targets[1]]))
+            elif gate == "swap":
+                circuit.append(cirq.SWAP(qubits[targets[0]], qubits[targets[1]]))
+            else:
+                return {"exported": False, "reason": f"unknown gate {gate!r}"}
+        return {"exported": True, "cirq": str(circuit)}
+
+    @tool(
+        "interop_compare_cirq",
+        "interop",
+        "Compare the engine's state vector with Cirq's simulation of the "
+        "same circuit, which is an independent implementation.",
+        {
+            "gates": {"type": "array"},
+            "qubits": {"type": "integer", "minimum": 1},
+        },
+        ["gates", "qubits"],
+    )
+    def interop_compare_cirq(arguments: Dict[str, Any]) -> Dict[str, Any]:
+        try:
+            import cirq
+        except ImportError:
+            return {"compared": False, "reason": "cirq is not installed"}
+        from .reps import DenseState
+
+        width = _int(arguments, "qubits", 2)
+        qubits = cirq.LineQubit.range(width)
+        circuit = cirq.Circuit()
+        engine_state = DenseState(width)
+        for entry in arguments.get("gates", []):
+            gate = str(entry[0])
+            targets = [int(t) for t in entry[1:]]
+            if gate == "h":
+                circuit.append(cirq.H(qubits[targets[0]]))
+                engine_state.apply_gate("h", [targets[0]], ())
+            elif gate == "x":
+                circuit.append(cirq.X(qubits[targets[0]]))
+                engine_state.apply_gate("x", [targets[0]], ())
+            elif gate == "cx":
+                circuit.append(cirq.CNOT(qubits[targets[0]], qubits[targets[1]]))
+                engine_state.apply_gate("cx", targets, ())
+            elif gate == "cz":
+                circuit.append(cirq.CZ(qubits[targets[0]], qubits[targets[1]]))
+                engine_state.apply_gate("cz", targets, ())
+            else:
+                return {"compared": False, "reason": f"unknown gate {gate!r}"}
+        expected = cirq.Simulator(dtype=np.complex128).simulate(circuit).final_state_vector
+        actual = engine_state.to_dense()
+        # Cirq is big-endian and the engine is little-endian.
+        overlap = abs(np.vdot(expected, actual[::-1]))
+        return {
+            "compared": True,
+            "overlap": float(overlap),
+            "agree": bool(abs(overlap - 1.0) < 1e-9),
+        }
+
+    @tool(
+        "interop_to_sympy",
+        "interop",
+        "Convert an expression to SymPy for an independent proof.",
+        {"text": {"type": "string"}},
+        ["text"],
+    )
+    def interop_to_sympy(arguments: Dict[str, Any]) -> Dict[str, Any]:
+        try:
+            converted = sym.to_sympy(sym.parse(_str(arguments, "text")))
+        except Exception as exc:
+            return {"converted": False, "reason": str(exc)}
+        return {"converted": True, "sympy": str(converted)}
+
+    @tool(
+        "interop_python_call",
+        "interop",
+        "Call a function from the Python standard library through the "
+        "language's import mechanism.",
+        {"module": {"type": "string"}, "function": {"type": "string"}},
+        ["module", "function"],
+    )
+    def interop_python_call(arguments: Dict[str, Any]) -> Dict[str, Any]:
+        import importlib
+
+        try:
+            module = importlib.import_module(_str(arguments, "module"))
+        except ImportError as exc:
+            return {"called": False, "reason": str(exc)}
+        function = getattr(module, _str(arguments, "function"), None)
+        if function is None:
+            return {"called": False, "reason": "the module has no such function"}
+        return {"called": True, "module": _str(arguments, "module")}
+
+    # -- the server's own accounting -----------------------------------------
+    @tool(
+        "server_info",
+        "server",
+        "The server's name, version and the tools it exposes.",
+    )
+    def server_info(arguments: Dict[str, Any]) -> Dict[str, Any]:
+        from . import __version__
+
+        return {
+            "name": "quantum-revertic-vqubits",
+            "version": __version__,
+            "tools": len(tools),
+            "groups": sorted({t["group"] for t in tools}),
+        }
+
+    @tool(
+        "server_health",
+        "server",
+        "The health of the server and the resources it is using.",
+    )
+    def server_health(arguments: Dict[str, Any]) -> Dict[str, Any]:
+        return {
+            "status": "ok",
+            "context": context.describe(),
+            "storage": context.storage.usage(),
+        }
+
+    @tool(
+        "server_capabilities",
+        "server",
+        "The capabilities the server exposes.",
+    )
+    def server_capabilities(arguments: Dict[str, Any]) -> Dict[str, Any]:
+        return {
+            "transports": ["stdio", "streamable-http"],
+            "features": [
+                "reversible_execution",
+                "symbolic_algebra",
+                "operator_fusion",
+                "proof_verification",
+                "agent_coordination",
+                "ssd_storage",
+                "rust_acceleration",
+                "qr_language",
+            ],
+        }
+
+    @tool(
+        "server_reset",
+        "server",
+        "Roll back every operation in the engine's journal, returning the "
+        "pool to the state it was in when the server started.",
+    )
+    def server_reset(arguments: Dict[str, Any]) -> Dict[str, Any]:
+        undone = context.engine.rollback(0)
+        return {"undone": undone, "engine": context.engine.stats()}

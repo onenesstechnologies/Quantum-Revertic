@@ -1,0 +1,15 @@
+# The runtime dependencies of Quantum Revertic.
+#
+# numpy is the only hard requirement: the engine itself needs nothing else.
+# The others are needed for the features that use them, and the code
+# degrades gracefully when they are absent.
+
+numpy>=1.22
+
+# The MCP server's HTTP transport.  The stdio transport needs neither.
+fastapi>=0.110
+uvicorn>=0.27
+
+# Independent references used by the test suite and the laboratory.
+cirq-core>=1.3
+sympy>=1.12

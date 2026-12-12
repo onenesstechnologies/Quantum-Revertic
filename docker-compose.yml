@@ -1,0 +1,54 @@
+# A local deployment of the Quantum Revertic MCP server.
+#
+# The storage volume is bound explicitly so that the external SSD can be
+# attached without the container writing anywhere else.  On a host where the
+# SSD is at D:, the binding below points at it; on a host without one, the
+# named volume at the bottom is used instead.
+#
+# Nothing in this file formats a device, and the container runs as an
+# unprivileged user.
+
+services:
+  vqubits:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: quantum-revertic:vqubits
+    container_name: quantum-revertic
+    restart: unless-stopped
+    ports:
+      - "8000:8000"
+    environment:
+      # The server is open unless a token is set.  Set VQUBIT_MCP_TOKEN to
+      # require a bearer token.
+      VQUBIT_MCP_TOKEN: "${VQUBIT_MCP_TOKEN:-}"
+      VQUBIT_STORAGE_ROOT: /storage
+      VQUBIT_AUDIT_LOG: /storage/audit.jsonl
+    volumes:
+      # The external SSD, mounted read-write but only inside the container's
+      # own storage tree.
+      - ${VQUBIT_SSD_PATH:-vqubits-storage}:/storage
+    healthcheck:
+      test:
+        - CMD
+        - python
+        - -c
+        - "import urllib.request,sys; sys.exit(0 if urllib.request.urlopen('http://127.0.0.1:8000/health', timeout=4).status == 200 else 1)"
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    read_only: false
+    tmpfs:
+      - /tmp
+    deploy:
+      resources:
+        limits:
+          memory: 4G
+
+volumes:
+  vqubits-storage:

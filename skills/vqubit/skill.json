@@ -1,0 +1,21 @@
+{
+  "name": "vqubit",
+  "version": "0.1.0",
+  "description": "Quantum Revertic V-Qubits: agent-managed virtual qubits backed by compressed mathematical representations.",
+  "entry": "SKILL.md",
+  "package": "vqubits",
+  "requires": {
+    "python": ">=3.9",
+    "numpy": ">=1.22"
+  },
+  "optional": {
+    "cirq": "independent reference simulator for the test suite",
+    "qiskit": "independent reference simulator for the test suite",
+    "sympy": "symbolic proof verification"
+  },
+  "commands": [
+    "python -m vqubits self-test",
+    "python -m vqubits bench --report docs",
+    "python -m vqubits mcp"
+  ]
+}

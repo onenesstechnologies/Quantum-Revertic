@@ -1,0 +1,15 @@
+// A Bell pair, written in the Quantum Revertic language.
+//
+// The register is declared with the GHZ-family representation when it is
+// two qubits wide; the dense representation is used here so that the
+// circuit is a plain two-qubit circuit.
+
+register q: Int = 2 kind "dense";
+
+gate h(q[0]);
+gate cx(q[0], q[1]);
+gate measure(q[0]);
+gate measure(q[1]);
+
+// The two measured qubits must agree.
+let bits = q.size;

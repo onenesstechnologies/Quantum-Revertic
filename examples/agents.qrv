@@ -1,0 +1,12 @@
+// An agent attaching its program to a V-Qubit.
+//
+// The attachment is recorded as *classical* work: it changes no quantum
+// state, and the trace says so.
+
+register a: Int = 3 kind "uniform_product";
+
+agent Metis {
+    on a[0]
+    step "h"
+    step "cx"
+}

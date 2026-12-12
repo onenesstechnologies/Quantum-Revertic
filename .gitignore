@@ -1,0 +1,43 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.eggs/
+build/
+dist/
+.venv/
+venv/
+
+# Test and tool caches
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+
+# Rust
+rust/qrkernel/target/
+
+# Local state
+*.log
+_timing.txt
+_check_*
+_probe.txt
+_dbg.py
+_dbg_out.txt
+*_out.txt
+!docs/*.md
+
+# Scratch scripts used while measuring
+_run*.py
+_lab*.py
+_rk*.py
+_mcp*.py
+
+# The generated benchmark data is committed, because the report refers to
+# it; the scratch files that produced it are not.
+
+# Editors
+.vscode/
+.idea/
+*.swp
