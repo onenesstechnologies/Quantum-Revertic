@@ -196,3 +196,42 @@ The engine is journaled, so `server_reset` returns the pool to its start state a
 be repeated from a clean pool. The reconciliation in §1 (268,415 = the sum of the rows) is the
 check that the run was not interleaved with another session's work.
 
+---
+
+## 7. Deployment note
+
+The run above was dispatched against commit `f6aa363`. Committing this file (`b78c2e1`) pushed
+to `origin/main`, which triggered Render's `autoDeployTrigger: commit`. The instance returned
+**502 Bad Gateway** for roughly a minute and then came back; it was re-probed over MCP/HTTP
+before this note was written:
+
+| Check | Result |
+| --- | --- |
+| `GET /health` | 200, `version 0.2.2`, `tools 146`, `sessions 0`, storage root `/storage`, `persistent true`, 10 GiB mount |
+| `server_info` | `quantum-revertic-vqubits`, **0.2.2**, **146** tools |
+| `vqubit_pool_stats` | 0 logical units, 0 groups — a fresh pool, as a restart must give |
+| `vqubit_stats` | `gates_executed 0`, `journal_length 0`, `units_touched 0` |
+| `campaign_board` | 43 entries (40 established + 3 defect), rebuilt from `CAMPAIGN_DEFECTS` |
+
+**The evidence in §1–§4 predates the redeploy and is unaffected by it**: it was produced by the
+instance running `f6aa363`, and the counters it quotes were read from that instance.
+
+### Why earlier pushes produced blank output
+
+The pushes that appeared to hang were not a network fault. A system-level `credential.helper =
+manager` (`C:/Program Files/Git/etc/gitconfig`) made git launch **Git Credential Manager**, which
+opens a GUI prompt; in a non-interactive shell that prompt never answers, so `git push` and
+`git fetch` waited indefinitely with no output. Four stuck `git-remote-https` /
+`git-credential-manager` pairs were found and killed. Bypassing the helper for the command
+resolves it:
+
+```powershell
+git -c credential.helper= -c credential.helper=store push origin main
+#   f6aa363..b78c2e1  main -> main
+```
+
+The empty `-c credential.helper=` resets the inherited helper list; `store` then reads the
+existing `~/.git-credentials`. `git ls-remote` succeeded while `git push` hung precisely because
+only the write path consults the credential helper.
+
+
