@@ -228,6 +228,21 @@ class QuotaManager:
     _calls: List[float] = field(default_factory=list)
     _lock: threading.Lock = field(default_factory=threading.Lock)
 
+    def __post_init__(self) -> None:
+        # The ceilings are deployment properties, not source properties: a
+        # host with the memory for a larger pool raises them through the
+        # environment, and the refusal that names the ceiling names the
+        # variable that moves it.
+        self.max_units_per_call = int(
+            os.environ.get("VQUBIT_MAX_UNITS_PER_CALL", self.max_units_per_call)
+        )
+        self.max_total_units = int(
+            os.environ.get("VQUBIT_MAX_TOTAL_UNITS", self.max_total_units)
+        )
+        self.max_seconds_per_call = float(
+            os.environ.get("VQUBIT_MAX_SECONDS_PER_CALL", self.max_seconds_per_call)
+        )
+
     def check_rate(self) -> None:
         """Refuse the call when the per-minute quota is exhausted."""
         with self._lock:
@@ -236,12 +251,20 @@ class QuotaManager:
             if len(self._calls) >= self.max_calls_per_minute:
                 raise QuotaExceeded(
                     f"the server accepts {self.max_calls_per_minute} calls per "
-                    "minute and that quota is exhausted"
+                    "minute and that quota is exhausted; wait a minute or "
+                    "raise VQUBIT_MAX_CALLS_PER_MINUTE"
                 )
             self._calls.append(now)
 
     def check_units(self, arguments: Dict[str, Any], total_units: int) -> None:
-        """Refuse a call that would allocate more units than allowed."""
+        """Refuse a call that would allocate more units than allowed.
+
+        A refusal names the ceiling, the room that is left, and the call
+        that frees it (defect D25).  A bare "quota exceeded" left the
+        caller with no way to distinguish a per-call limit from a
+        session-wide one, and the session-wide one is released by
+        ``vqubit_pool_reset`` rather than by trying again.
+        """
         requested = 0
         for key in ("count", "units"):
             value = arguments.get(key)
@@ -250,12 +273,17 @@ class QuotaManager:
         if requested > self.max_units_per_call:
             raise QuotaExceeded(
                 f"a single call may allocate at most {self.max_units_per_call} "
-                f"logical units; {requested} were requested"
+                f"logical units; {requested} were requested. Raise "
+                "VQUBIT_MAX_UNITS_PER_CALL, or allocate the block as several "
+                "groups"
             )
         if total_units + requested > self.max_total_units:
             raise QuotaExceeded(
-                f"the session already holds {total_units} logical units and "
-                f"the limit is {self.max_total_units}"
+                f"the session already holds {total_units} logical units of a "
+                f"{self.max_total_units} unit ceiling, so {requested} more do "
+                f"not fit ({max(self.max_total_units - total_units, 0)} are "
+                "free). Call vqubit_pool_reset to release the pool, or raise "
+                "VQUBIT_MAX_TOTAL_UNITS"
             )
 
     def describe(self) -> Dict[str, Any]:
@@ -678,6 +706,15 @@ def create_app(
             "protocol": PROTOCOL_VERSION,
             "authentication": server.authenticator.describe(),
             "quotas": server.registry.quotas.describe(),
+            "quota_headroom": {
+                "allocated_units": server.registry.context.pool.total_units,
+                "remaining_units": max(
+                    server.registry.quotas.max_total_units
+                    - server.registry.context.pool.total_units,
+                    0,
+                ),
+                "release_with": "vqubit_pool_reset",
+            },
             "tools": len(server.registry.tools),
             "audit": server.registry.audit.describe(),
             "storage": server.registry.context.storage.usage(),

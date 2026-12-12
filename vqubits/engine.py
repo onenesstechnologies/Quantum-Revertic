@@ -29,6 +29,19 @@ __all__ = ["VQEngine", "GateRecord", "TeleportResult"]
 #: Gates whose inverse is themselves.
 _SELF_INVERSE = ("h", "x", "y", "z", "cx", "cz", "swap", "ccx")
 
+#: The number of logical units each gate addresses.  A one-target gate
+#: applied to a list of addresses is one gate *per address*; a two- or
+#: three-target gate applied to a list is one gate over all of them.  The
+#: distinction matters as soon as a range is expressible (D17): without it,
+#: "apply h to range(1,3)" reached the backend as a two-target Hadamard and
+#: was refused.
+_GATE_ARITY = {
+    "h": 1, "x": 1, "y": 1, "z": 1, "s": 1, "sdg": 1, "t": 1, "tdg": 1,
+    "rx": 1, "ry": 1, "rz": 1,
+    "cx": 2, "cz": 2, "swap": 2,
+    "ccx": 3,
+}
+
 #: The inverse of each remaining one-qubit gate.
 _INVERSE_GATE = {"s": "sdg", "sdg": "s", "t": "tdg", "tdg": "t"}
 
@@ -78,6 +91,16 @@ class VQEngine:
         self.gates_applied = 0
         self.measurements = 0
         self.units_touched = 0
+        self.gate_width_ops = 0
+        #: The highest journal position a rollback has ever rewound to.  A
+        #: marker at or below this line is *stale*: the operations that
+        #: followed it have already been undone, so rewinding to it again
+        #: cannot undo anything.  Keeping the line is what lets a rollback
+        #: say "nothing to do, and here is why" instead of returning a
+        #: success code for a no-op (defect D16).
+        self._rolled_back_below = 0
+        #: A description of the most recent rollback, for the MCP layer.
+        self.last_rollback: Dict[str, Any] = {}
 
     # -- journal ------------------------------------------------------------
     def checkpoint(self) -> int:
@@ -95,13 +118,73 @@ class VQEngine:
         return count
 
     def rollback(self, marker: int) -> int:
-        """Undo every operation recorded after ``marker``."""
-        if not 0 <= marker <= len(self.trail):
+        """Undo every operation recorded after ``marker``.
+
+        The journal is a single list shared by every caller of one engine,
+        so a marker is a *position*, not a private handle.  Two things can
+        therefore be true of a marker that looks valid: it can be the end
+        of the journal (nothing follows it), and it can point at a segment
+        that an earlier rollback already unwound.  Both used to come back
+        as ``undone: 0`` with a success code, which reads like a
+        successful reversal and is not one (defect D16).  The reason is
+        recorded here so the caller can tell the two apart.
+        """
+        journal_before = len(self.trail)
+        if not 0 <= marker <= journal_before:
+            self.last_rollback = {
+                "marker": marker,
+                "journal_before": journal_before,
+                "journal_after": journal_before,
+                "undone": 0,
+                "reason": "out_of_range",
+                "detail": (
+                    f"checkpoint {marker} is outside the journal "
+                    f"(length {journal_before})"
+                ),
+                "remedy": (
+                    "take a fresh vqubit_checkpoint and roll back to the "
+                    "marker it returns"
+                ),
+            }
             raise ValueError(
                 f"checkpoint {marker} is outside the journal "
-                f"(length {len(self.trail)})"
+                f"(length {journal_before}); take a fresh checkpoint"
             )
-        return self.unwind(len(self.trail) - marker)
+        if marker < journal_before:
+            # There is work after the marker, so this is a real reversal --
+            # even if an earlier rollback had rewound past this position and
+            # new work has since been recorded on top of it.
+            reason = "ok"
+            detail = ""
+        elif marker <= self._rolled_back_below:
+            reason = "stale_marker"
+            detail = (
+                "an earlier rollback already unwound everything recorded "
+                f"after position {marker}"
+            )
+        else:
+            reason = "already_at_marker"
+            detail = (
+                "the checkpoint is the end of the journal, so no operation "
+                "was recorded after it"
+            )
+        undone = self.unwind(journal_before - marker)
+        self._rolled_back_below = max(self._rolled_back_below, marker)
+        self.last_rollback = {
+            "marker": marker,
+            "journal_before": journal_before,
+            "journal_after": len(self.trail),
+            "undone": undone,
+            "reason": reason,
+            "detail": detail,
+            "remedy": (
+                ""
+                if reason == "ok"
+                else "take a fresh vqubit_checkpoint before the work whose "
+                "reversal you want to measure"
+            ),
+        }
+        return undone
 
     # -- helpers ------------------------------------------------------------
     def _locate(self, qubits: Sequence[VQubit]) -> List[Tuple[VQubitGroup, int]]:
@@ -148,6 +231,12 @@ class VQEngine:
         slots = [slot for _, slot in located]
         group.representation.apply_gate(gate, slots, params)
         self.gates_applied += 1
+        # One call is not one gate of work: a 1,000,000-wide gate used to be
+        # indistinguishable from a single-qubit one in the counters (defect
+        # D5).  ``gate_width_ops`` counts the addressed width, so the two
+        # numbers together say both how often the engine was called and how
+        # much state it actually touched.
+        self.gate_width_ops = getattr(self, "gate_width_ops", 0) + len(slots)
         self.units_touched += len(slots)
         self._journal_gate(gate, slots, params, group)
         return self
@@ -186,6 +275,49 @@ class VQEngine:
                 meta={"gate": gate, "group": group.name, "slots": list(slots)},
             )
         )
+
+    def apply_whole(
+        self,
+        gate: str,
+        group: VQubitGroup,
+        params: Sequence[float] = (),
+    ) -> int:
+        """Apply one gate to every unit of a group (defect D17).
+
+        The tool schema used to accept only ``array<integer>``, so a
+        whole-register gate on a million-unit family had no expressible
+        form.  The work is done here rather than by building a million
+        handles: the group is one shared representation, so the gate is
+        one call into it, and the counters report the width the gate
+        actually addressed.
+
+        Returns the number of logical units the gate addressed.
+        """
+        representation = group.representation
+        slots = list(range(group.length))
+        representation.apply_gate(gate, slots, list(params))
+        self.gates_applied += 1
+        self.gate_width_ops += group.length
+        self.units_touched += group.length
+
+        inverse = _INVERSE_GATE.get(gate, gate)
+        inverse_params: Sequence[float] = params
+        if gate in ("rx", "ry", "rz"):
+            inverse_params = [-float(params[0])] if params else params
+
+        def undo() -> None:
+            group.representation.apply_gate(
+                inverse, slots, list(inverse_params)
+            )
+
+        self.trail.append(
+            GateRecord(
+                label=f"{gate} all {group.length}",
+                undo=undo,
+                meta={"gate": gate, "group": group.name, "whole": True},
+            )
+        )
+        return group.length
 
     def h(self, qubit: VQubit) -> "VQEngine":
         return self.apply("h", [qubit])
@@ -300,6 +432,37 @@ class VQEngine:
         working = representation.copy()
         samples = working.sample([slot], 4096, self.rng)
         return float(np.mean(samples[:, 0]))
+
+    def probability_detail(self, qubit: VQubit) -> Dict[str, Any]:
+        """The probability of one, labelled exact or sampled (defect D23).
+
+        A backend that can compute the amplitude returns an exact number; a
+        backend that can only draw bits returns a frequency and says so.
+        The old tool returned a bare float, so a caller could not tell a
+        proved 0.5 from 4096 coin flips that happened to average 0.5.
+        """
+        group, slot = self.pool.locate(qubit)
+        representation = group.representation
+        if hasattr(representation, "probability_of_one"):
+            exact = float(representation.probability_of_one(slot, self.rng))
+            return {
+                "exact": exact,
+                "sampled": None,
+                "method": "amplitude",
+                "label": "exact",
+            }
+        working = representation.copy()
+        samples = working.sample([slot], 4096, self.rng)
+        sampled = float(np.mean(samples[:, 0]))
+        return {
+            "exact": None,
+            "sampled": sampled,
+            "method": "4096 shots",
+            "label": "sampled",
+            "standard_error": float(
+                math.sqrt(max(sampled * (1.0 - sampled), 0.0) / 4096.0)
+            ),
+        }
 
     # -- uncomputation ------------------------------------------------------
     def uncompute(self, marker: int) -> int:
@@ -499,7 +662,9 @@ class VQEngine:
             "logical_units": self.pool.total_units,
             "state_description_bytes": self.pool.state_description_bytes(),
             "gates_executed": self.gates_applied,
+            "gate_width_ops": getattr(self, "gate_width_ops", 0),
             "measurements": self.measurements,
             "units_touched": self.units_touched,
             "journal_length": len(self.trail),
+            "journal_rolled_back_below": self._rolled_back_below,
         }

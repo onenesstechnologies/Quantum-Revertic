@@ -16,6 +16,13 @@ from typing import Any, Callable, Dict, List, Optional
 import numpy as np
 
 from . import symbolic as sym
+from .algebraic import (
+    analyze_function,
+    analyze_matrix,
+    information_loss,
+    is_reversible,
+    reversible_decomposition,
+)
 from .coordination import CAPABILITIES, Almo, Hermes, Task
 from .convergence import converge
 from .discovery import ProofEngine
@@ -217,7 +224,25 @@ def extend_table(tool, tools: List[Dict[str, Any]], context: Any) -> None:
         derivative = sym.diff(
             sym.parse(_str(arguments, "text")), _str(arguments, "name")
         )
-        return {"derivative": repr(sym.simplify(derivative))}
+        simplified = sym.simplify(derivative)
+        text = sym.to_text(simplified)
+        # The derivative used to be returned as ``repr``, which is a
+        # structural dump the engine's own parser rejects (defect D19).  A
+        # caller could differentiate but not feed the answer back in.  The
+        # round trip is checked here rather than asserted in a comment.
+        try:
+            reparsed = sym.to_text(sym.parse(text))
+            reparse_ok = reparsed == text
+        except Exception as exc:  # pragma: no cover -- defensive
+            reparse_ok = False
+            text = f"{text}"
+            simplified = simplified
+            del exc
+        return {
+            "derivative": text,
+            "reparse_ok": reparse_ok,
+            "node_count": simplified.node_count(),
+        }
 
     @tool(
         "symbolic_variables",
@@ -927,14 +952,42 @@ def extend_table(tool, tools: List[Dict[str, Any]], context: Any) -> None:
     )
     def microprogram_create_template(arguments: Dict[str, Any]) -> Dict[str, Any]:
         name = _str(arguments, "name")
-        context.programs.add_template(name, arguments.get("body", []))
         instances = _int(arguments, "instances", 1)
-        created = []
-        for index in range(instances):
-            created.append(
-                context.programs.instantiate(name, f"{name}-{index}").name
-            )
-        return {"template": name, "instances": created, "accounting": context.programs.accounting()}
+        offset = _int(arguments, "offset", 0)
+        chunk = max(1, min(_int(arguments, "chunk", 100_000), 100_000))
+        if offset < 0 or instances < 0:
+            raise ValueError("offset and instances must not be negative")
+        # ``add_template`` validates the body and refuses it when it does not
+        # pass -- the bulk path used to install bodies its own validator
+        # rejected (defect D2).  The refusal is loud: it raises here.
+        # A resume call must not re-add the template it is resuming, or the
+        # chunked path could never be resumed at all.
+        if name not in context.programs.templates:
+            context.programs.add_template(name, arguments.get("body", []))
+        # The instantiation is chunked and resumable (defect D6): a single
+        # call that built one million programs both ran for minutes and put
+        # a million names on the wire, which is what produced the 502.  The
+        # response reports progress and a bounded sample instead of the whole
+        # list, and ``offset`` lets a caller resume exactly where it stopped.
+        done = 0
+        sample: List[str] = []
+        while done < instances:
+            span = min(chunk, instances - done)
+            for index in range(offset + done, offset + done + span):
+                program = context.programs.instantiate(name, f"{name}-{index}")
+                if len(sample) < 25:
+                    sample.append(program.name)
+            done += span
+        return {
+            "template": name,
+            "requested": instances,
+            "installed": done,
+            "offset": offset,
+            "chunk": chunk,
+            "resume_at": offset + done,
+            "sample": sample,
+            "accounting": context.programs.accounting(),
+        }
 
     # -- agents -------------------------------------------------------------
     @tool(
@@ -1653,6 +1706,234 @@ def extend_table(tool, tools: List[Dict[str, Any]], context: Any) -> None:
     def server_reset(arguments: Dict[str, Any]) -> Dict[str, Any]:
         undone = context.engine.rollback(0)
         return {"undone": undone, "engine": context.engine.stats()}
+
+    # -- curves (FIX-2) ----------------------------------------------------
+    # The curve math has lived in ``curves.py`` since 0.1.0, but no tool ever
+    # exposed it, so every curve claim made through this server was void.
+    # These tools are the surface, and every one of them returns the
+    # provenance block: a scalar without provenance is not a result, and the
+    # refusal is enforced here rather than left to the caller's honesty.
+    from . import curve_layer as _curve_layer
+    from .fields import is_prime
+
+    def _maybe_int(arguments: Dict[str, Any], name: str) -> Optional[int]:
+        value = arguments.get(name)
+        if value is None or value == "":
+            return None
+        return int(value)
+
+    def _curve_registry() -> Dict[str, Any]:
+        registry = getattr(context, "curves", None)
+        if registry is None:
+            registry = {}
+            try:
+                setattr(context, "curves", registry)
+            except Exception:  # pragma: no cover - a frozen context is fine
+                pass
+        return registry
+
+    @tool(
+        "curve_provenance",
+        "curve",
+        "The provenance block for y^2 = x^3 + a x + b over GF(p): field "
+        "size, order with its proof, primality, supersingularity, the "
+        "anomalous test, embedding degree, and whether the curve meets the "
+        "PART 3 bar.  This is the block every recovery must carry.",
+        {
+            "p": {"type": "integer", "minimum": 3},
+            "a": {"type": "integer"},
+            "b": {"type": "integer"},
+            "order": {"type": "integer"},
+        },
+        ["p"],
+    )
+    def curve_provenance(arguments: Dict[str, Any]) -> Dict[str, Any]:
+        return _curve_layer.provenance(
+            _int(arguments, "p", 0),
+            _maybe_int(arguments, "a") or 0,
+            _maybe_int(arguments, "b") or 0,
+            _maybe_int(arguments, "order"),
+        )
+
+    @tool(
+        "curve_create",
+        "curve",
+        "Create a curve, register it by name, and return its provenance "
+        "block.  A curve whose order cannot be proved is refused here, not "
+        "reported with a hole where the order belongs.",
+        {
+            "p": {"type": "integer", "minimum": 3},
+            "a": {"type": "integer"},
+            "b": {"type": "integer"},
+            "order": {"type": "integer"},
+            "name": {"type": "string"},
+        },
+        ["p"],
+    )
+    def curve_create(arguments: Dict[str, Any]) -> Dict[str, Any]:
+        block = _curve_layer.provenance(
+            _int(arguments, "p", 0),
+            _maybe_int(arguments, "a") or 0,
+            _maybe_int(arguments, "b") or 0,
+            _maybe_int(arguments, "order"),
+        )
+        name = _str(arguments, "name", "") or block["curve"]["name"]
+        registry = _curve_registry()
+        if name not in registry:
+            registry[name] = {
+                "p": block["curve"]["prime"],
+                "a": block["curve"]["a"],
+                "b": block["curve"]["b"],
+                "order": block["order"],
+                "meets_bar": block["meets_bar"],
+                "verdict": block["verdict"],
+            }
+        return {"name": name, "created": True, "provenance": block}
+
+    @tool(
+        "curve_order",
+        "curve",
+        "Count #E exactly by the Legendre sum, or refuse above the counting "
+        "limit and ask for a supplied order to prove instead.",
+        {
+            "p": {"type": "integer", "minimum": 3},
+            "a": {"type": "integer"},
+            "b": {"type": "integer"},
+            "limit": {"type": "integer", "minimum": 3},
+        },
+        ["p"],
+    )
+    def curve_order(arguments: Dict[str, Any]) -> Dict[str, Any]:
+        p = _int(arguments, "p", 0)
+        order = _curve_layer.order_by_legendre(
+            p,
+            _maybe_int(arguments, "a") or 0,
+            _maybe_int(arguments, "b") or 0,
+            _maybe_int(arguments, "limit") or _curve_layer.COUNTING_LIMIT,
+        )
+        return {
+            "p": p,
+            "order": order,
+            "order_is_prime": bool(is_prime(order)),
+            "method": "legendre-sum",
+            "exact": True,
+        }
+
+    @tool(
+        "curve_add",
+        "curve",
+        "The group law on y^2 = x^3 + a x + b.  Off-curve points are "
+        "refused, so a nonsense answer cannot come from a nonsense input.",
+        {
+            "p": {"type": "integer", "minimum": 3},
+            "a": {"type": "integer"},
+            "b": {"type": "integer"},
+            "P": {"type": "array", "items": {"type": "integer"}},
+            "Q": {"type": "array", "items": {"type": "integer"}},
+        },
+        ["p", "P", "Q"],
+    )
+    def curve_add(arguments: Dict[str, Any]) -> Dict[str, Any]:
+        from .curves import WeierstrassCurve
+
+        curve = WeierstrassCurve(
+            _int(arguments, "p", 0),
+            _maybe_int(arguments, "a") or 0,
+            _maybe_int(arguments, "b") or 0,
+        )
+        first = _curve_layer.parse_point(arguments.get("P"), curve)
+        second = _curve_layer.parse_point(arguments.get("Q"), curve)
+        total = curve.affine_add(first, second)
+        return {
+            "curve": curve.describe(),
+            "P": _curve_layer.point_payload(first),
+            "Q": _curve_layer.point_payload(second),
+            "sum": _curve_layer.point_payload(total),
+            "sum_is_identity": total is None,
+            "rule": "affine chord-and-tangent; None is the point at infinity",
+        }
+
+    @tool(
+        "curve_mul",
+        "curve",
+        "Scalar multiplication on y^2 = x^3 + a x + b, reported with the "
+        "point checked back onto the curve.",
+        {
+            "p": {"type": "integer", "minimum": 3},
+            "a": {"type": "integer"},
+            "b": {"type": "integer"},
+            "G": {"type": "array", "items": {"type": "integer"}},
+            "k": {"type": "integer"},
+        },
+        ["p", "G", "k"],
+    )
+    def curve_mul(arguments: Dict[str, Any]) -> Dict[str, Any]:
+        from .curves import WeierstrassCurve
+
+        curve = WeierstrassCurve(
+            _int(arguments, "p", 0),
+            _maybe_int(arguments, "a") or 0,
+            _maybe_int(arguments, "b") or 0,
+        )
+        point = _curve_layer.parse_point(arguments.get("G"), curve)
+        if point is None:
+            raise ValueError("G cannot be the point at infinity")
+        scalar = _int(arguments, "k", 0)
+        product = curve.affine_scalar_multiply(scalar, point)
+        return {
+            "curve": curve.describe(),
+            "G": _curve_layer.point_payload(point),
+            "k": scalar,
+            "kG": _curve_layer.point_payload(product),
+            "kG_is_identity": product is None,
+            "kG_on_curve": True if product is None else curve.is_on_curve_point(product),
+        }
+
+    @tool(
+        "curve_solve",
+        "curve",
+        "Recover k from (G, Q) on a named curve and attach the provenance "
+        "block.  PASS is returned only when the curve meets the PART 3 bar "
+        "and kG == Q exactly; otherwise the status says CALIBRATION or "
+        "REFUSED.  A solve without provenance is not expressible here.",
+        {
+            "p": {"type": "integer", "minimum": 3},
+            "a": {"type": "integer"},
+            "b": {"type": "integer"},
+            "G": {"type": "array", "items": {"type": "integer"}},
+            "Q": {"type": "array", "items": {"type": "integer"}},
+            "order": {"type": "integer"},
+            "cap": {"type": "integer", "minimum": 2},
+        },
+        ["p", "G", "Q"],
+    )
+    def curve_solve(arguments: Dict[str, Any]) -> Dict[str, Any]:
+        return _curve_layer.solve(
+            _int(arguments, "p", 0),
+            _maybe_int(arguments, "a") or 0,
+            _maybe_int(arguments, "b") or 0,
+            arguments.get("G"),
+            arguments.get("Q"),
+            _maybe_int(arguments, "order"),
+            _maybe_int(arguments, "cap") or (1 << 22),
+        )
+
+    @tool(
+        "curve_list",
+        "curve",
+        "The curves created through this server, with the bar verdict of "
+        "each one.",
+    )
+    def curve_list(arguments: Dict[str, Any]) -> Dict[str, Any]:
+        registry = _curve_registry()
+        return {
+            "count": len(registry),
+            "curves": registry,
+            "note": (
+                "the registry is per server process; a curve is described by "
+                "its parameters, so nothing here is authoritative"
+            ),
+        }
 
     # -- hermes ------------------------------------------------------------
     # The autonomous fleet lives in its own module so that the bulk runner,

@@ -20,6 +20,8 @@ and is only used when SymPy happens to be installed.
 
 from __future__ import annotations
 
+import cmath
+
 import math
 from dataclasses import dataclass
 from fractions import Fraction
@@ -160,8 +162,52 @@ class Expr:
         return len(seen)
 
 
-def const(value: float) -> Expr:
-    """A constant leaf."""
+def _cexp(value: Any) -> Any:
+    """``exp`` that also accepts a complex argument (defect D8).
+
+    ``math.exp`` raises ``TypeError`` on a complex value, so a phase written
+    as ``exp(i*theta)`` -- which is how a rotation is written -- used to fail
+    inside the engine.  ``cmath.exp`` handles both kinds of argument; the
+    result is returned as a real number whenever the imaginary part is zero,
+    so a caller that expects a float keeps getting one.
+    """
+    result = cmath.exp(complex(value))
+    if result.imag == 0.0:
+        return float(result.real)
+    return complex(result)
+
+
+def _literal(token: Any) -> Any:
+    """Read a numeric literal without losing precision (defect D4).
+
+    A literal made only of digits is kept as a Python ``int``, which is
+    arbitrary precision, so ``2**256 - 1`` survives a parse-and-print round
+    trip byte for byte.  A literal with a point or an exponent is a float by
+    definition; it is refused rather than rounded when the float cannot hold
+    it at all, because silent rounding is what turned ``...993`` into
+    ``...992.0``.
+    """
+    text = str(token).strip()
+    try:
+        return int(text)
+    except ValueError:
+        pass
+    value = float(text)
+    if value != value or value in (float("inf"), float("-inf")):
+        raise ValueError(f"the literal {text!r} cannot be represented")
+    return value
+
+
+def const(value: Any) -> Expr:
+    """A constant leaf.
+
+    Integers are stored as integers instead of being coerced to ``float``,
+    because a 256-bit integer does not survive that coercion (defect D4).
+    """
+    if isinstance(value, bool):
+        value = int(value)
+    if isinstance(value, int):
+        return Expr("num", value=int(value))
     return Expr("num", value=float(value))
 
 
@@ -175,7 +221,7 @@ def add(a: Expr, b: Expr) -> Expr:
 
 
 def sub(a: Expr, b: Expr) -> Expr:
-    return Expr("add", (a, mul(const(-1.0), b)))
+    return Expr("add", (a, mul(const(-1), b)))
 
 
 def mul(a: Expr, b: Expr) -> Expr:
@@ -183,15 +229,27 @@ def mul(a: Expr, b: Expr) -> Expr:
 
 
 def neg(a: Expr) -> Expr:
-    return mul(const(-1.0), a)
+    return mul(const(-1), a)
 
 
 def div(a: Expr, b: Expr) -> Expr:
-    return Expr("mul", (a, Expr("pow", (b, const(-1.0)))))
+    return Expr("mul", (a, Expr("pow", (b, const(-1)))))
 
 
 def pow_(a: Expr, b: Expr) -> Expr:
     return Expr("pow", (a, b))
+
+
+def mod(a: Expr, b: Expr) -> Expr:
+    """``a`` reduced modulo ``b`` (defect D24, upgrade U5).
+
+    The parser used to drop ``%`` entirely, so ``(x*y) % p`` became
+    ``(x*y) p`` and failed on a token the caller never wrote.  A modular
+    expression is the natural way to write an elliptic-curve law, so the
+    node is first class: it evaluates, it prints, and it survives a
+    round trip through :func:`parse` and :func:`to_text`.
+    """
+    return Expr("mod", (a, b))
 
 
 def exp_(a: Expr) -> Expr:
@@ -234,7 +292,7 @@ def _poly_terms(node: Expr) -> Optional[List[Tuple[float, Tuple[Expr, ...]]]]:
     if node.op == "num":
         return [(node.value, ())]
     if node.op == "var":
-        return [(1.0, (node,))]
+        return [(1, (node,))]
     if node.op == "add":
         out: List[Tuple[float, Tuple[Expr, ...]]] = []
         for argument in node.args:
@@ -244,7 +302,7 @@ def _poly_terms(node: Expr) -> Optional[List[Tuple[float, Tuple[Expr, ...]]]]:
             out.extend(terms)
         return out
     if node.op == "mul":
-        out = [(1.0, ())]
+        out = [(1, ())]
         for argument in node.args:
             terms = _poly_terms(argument)
             if terms is None:
@@ -270,7 +328,7 @@ def _poly_terms(node: Expr) -> Optional[List[Tuple[float, Tuple[Expr, ...]]]]:
         terms = _poly_terms(base)
         if terms is None:
             return None
-        out = [(1.0, ())]
+        out = [(1, ())]
         for _ in range(int(value)):
             combined = []
             for coefficient, factors in out:
@@ -296,7 +354,7 @@ def _rebuild(terms: List[Tuple[float, Tuple[Expr, ...]]]) -> Expr:
         product = factors[0]
         for factor in factors[1:]:
             product = Expr("mul", (product, factor))
-        if coefficient != 1.0:
+        if coefficient != 1:
             product = Expr("mul", (const(coefficient), product))
         pieces.append(product)
     if not pieces:
@@ -325,12 +383,12 @@ def simplify(expr: Expr) -> Expr:
     if expr.op in ("add", "mul", "pow"):
         terms = _poly_terms(Expr(expr.op, tuple(args), expr.value, expr.name))
         if terms is not None:
-            collected: Dict[Tuple[Expr, ...], float] = {}
+            collected: Dict[Tuple[Expr, ...], Any] = {}
             for coefficient, factors in terms:
-                collected[factors] = collected.get(factors, 0.0) + coefficient
-            kept = [(c, f) for f, c in collected.items() if c != 0.0]
+                collected[factors] = collected.get(factors, 0) + coefficient
+            kept = [(c, f) for f, c in collected.items() if c != 0]
             if not kept:
-                return const(0.0)
+                return const(0)
             kept.sort(key=lambda item: _sort_key(item[1][0]) if item[1] else ("num", "", 0.0, ""))
             return _rebuild(kept)
 
@@ -340,7 +398,7 @@ def simplify(expr: Expr) -> Expr:
             return const(1.0)
         if a.is_const:
             try:
-                return const(math.exp(a.value))
+                return const(_cexp(a.value))
             except OverflowError:
                 return Expr("exp", (a,))
         return Expr("exp", (a,))
@@ -433,25 +491,31 @@ def evaluate(expr: Expr, bindings: Optional[Dict[str, float]] = None) -> float:
     if node.op == "var":
         if node.name not in env:
             raise KeyError(f"unbound symbolic parameter: {node.name!r}")
-        return float(env[node.name])
+        value = env[node.name]
+        return value if isinstance(value, int) else float(value)
     if node.op == "add":
         # ``add`` and ``mul`` nodes may be *n-ary*: the canonicalisation in
         # :func:`simplify` rebuilds a sum of products as a single node with
         # many operands, so every operand has to be summed.  Reading only the
         # first two would silently drop the rest.
-        total = 0.0
+        total = 0
         for argument in node.args:
             total += evaluate(argument, env)
         return total
     if node.op == "mul":
-        product = 1.0
+        product = 1
         for argument in node.args:
             product *= evaluate(argument, env)
         return product
     if node.op == "pow":
-        return float(math.pow(evaluate(node.args[0], env), evaluate(node.args[1], env)))
+        base = evaluate(node.args[0], env)
+        exponent = evaluate(node.args[1], env)
+        if isinstance(base, int) and isinstance(exponent, int) and exponent >= 0:
+            # An integer power of an integer stays exact at any size.
+            return base ** exponent
+        return float(math.pow(base, exponent))
     if node.op == "exp":
-        return math.exp(evaluate(node.args[0], env))
+        return _cexp(evaluate(node.args[0], env))
     if node.op == "sin":
         return math.sin(evaluate(node.args[0], env))
     if node.op == "cos":
@@ -466,6 +530,17 @@ def evaluate(expr: Expr, bindings: Optional[Dict[str, float]] = None) -> float:
         if value < 0.0:
             raise ValueError("sqrt of a negative value")
         return math.sqrt(value)
+    if node.op == "mod":
+        # Modular reduction is only defined on integers, and only a pair of
+        # integers has an exact answer, so the exact path is taken whenever
+        # both sides are integral and the float path otherwise.
+        left = evaluate(node.args[0], env)
+        right = evaluate(node.args[1], env)
+        if isinstance(left, int) and isinstance(right, int):
+            if right == 0:
+                raise ZeroDivisionError("modulus of zero")
+            return left % right
+        return math.fmod(float(left), float(right))
     raise UnsupportedOperation(f"cannot evaluate operator {node.op!r}")
 
 
@@ -515,6 +590,15 @@ def diff(expr: Expr, name: str) -> Expr:
     if node.op == "sqrt":
         a = node.args[0]
         return mul(div(const(0.5), sqrt_(a)), diff(a, name))
+    if node.op == "mod":
+        # The derivative of a modular term is the derivative of its *lift*:
+        # on any interval where ``a < b`` the reduction does not wrap, and
+        # there ``(a mod b)`` is locally the identity in ``a``.  Naming that
+        # rule is honest -- a modular expression is piecewise, and a
+        # derivative that pretended otherwise would be a different kind of
+        # wrong answer.
+        numerator, modulus = node.args
+        return mod(diff(numerator, name), modulus)
     raise UnsupportedOperation(f"cannot differentiate operator {node.op!r}")
 
 
@@ -661,6 +745,8 @@ def to_sympy(expr):
 
     def rec(node: Expr):
         if node.op == "num":
+            if isinstance(node.value, int):
+                return sympy.Integer(node.value)
             return sympy.Float(node.value)
         if node.op == "var":
             return sympy.Symbol(node.name, real=True)
@@ -678,6 +764,8 @@ def to_sympy(expr):
             return product
         if node.op == "pow":
             return rec(node.args[0]) ** rec(node.args[1])
+        if node.op == "mod":
+            return sympy.Mod(rec(node.args[0]), rec(node.args[1]))
         if node.op == "exp":
             return sympy.exp(rec(node.args[0]))
         if node.op == "sin":
@@ -703,7 +791,7 @@ def _tokenise(text: str) -> List[str]:
     tokens: List[str] = []
     current = ""
     for character in text:
-        if character.isalnum() or character in "._+-*/^() \t":
+        if character.isalnum() or character in "._+-*/^%() \t":
             current += character
         else:
             if current:
@@ -776,6 +864,9 @@ class _Parser:
             elif token == "/":
                 self.take()
                 node = div(node, self.power())
+            elif token == "%":
+                self.take()
+                node = mod(node, self.power())
             else:
                 return node
 
@@ -795,7 +886,7 @@ class _Parser:
             # what lets an expression be printed and read back unchanged.
             following = self.peek()
             try:
-                value = float(following)
+                value = _literal(following)
             except (TypeError, ValueError):
                 value = None
             if value is not None:
@@ -806,7 +897,7 @@ class _Parser:
             self.take()
             following = self.peek()
             try:
-                value = float(following)
+                value = _literal(following)
             except (TypeError, ValueError):
                 value = None
             if value is not None:
@@ -831,7 +922,7 @@ class _Parser:
                 raise ValueError("a closing parenthesis is missing")
             return _FUNCTIONS[token](argument)
         try:
-            return const(float(token))
+            return const(_literal(token))
         except ValueError:
             pass
         if token.isidentifier():
@@ -880,6 +971,8 @@ def to_text(expr: Expr) -> str:
     meaning.
     """
     if expr.op == "num":
+        if isinstance(expr.value, int):
+            return str(expr.value)
         text = repr(float(expr.value))
         return text if text not in ("inf", "-inf", "nan") else "0.0"
     if expr.op == "var":
@@ -890,6 +983,8 @@ def to_text(expr: Expr) -> str:
         return "(" + " * ".join(to_text(a) for a in expr.args) + ")"
     if expr.op == "pow":
         return f"({to_text(expr.args[0])} ^ {to_text(expr.args[1])})"
+    if expr.op == "mod":
+        return f"({to_text(expr.args[0])} % {to_text(expr.args[1])})"
     if expr.op in ("exp", "sin", "cos", "log", "sqrt"):
         return f"{expr.op}({to_text(expr.args[0])})"
     raise UnsupportedOperation(f"cannot render operator {expr.op!r} as text")
@@ -901,6 +996,8 @@ def from_sympy(symbol):
 
     def rec(node) -> Expr:
         if node.is_Number:
+            if getattr(node, "is_Integer", False):
+                return const(int(node))
             return const(float(node))
         if node.is_Symbol:
             return var(node.name)

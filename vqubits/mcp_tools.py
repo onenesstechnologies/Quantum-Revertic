@@ -308,6 +308,71 @@ def build_tool_table(context: ToolContext) -> List[Dict[str, Any]]:
         return {"migrations": supported_migrations()}
 
     # -- gates and reversible execution ------------------------------------
+    def _group_target(text: str) -> Any:
+        """The group named by ``text``, for a whole-register gate (D17)."""
+        matches = [g for g in context.pool.groups if g.name == text]
+        if not matches:
+            names = sorted({g.name for g in context.pool.groups})
+            raise ValueError(
+                f"no group named {text!r}; the pool holds {names[:12]}"
+                + (" and others" if len(names) > 12 else "")
+            )
+        if len(matches) > 1:
+            raise ValueError(
+                f"the name {text!r} is shared by {len(matches)} groups; use "
+                'targets: "range(a,b)" with an explicit address instead'
+            )
+        return matches[0]
+
+    def _expand_targets(arguments: Dict[str, Any]) -> Any:
+        """Read ``targets`` in every form the grammar allows (defect D17).
+
+        Returns either a list of addresses or ``("whole", group)``.  The
+        schema used to accept only a list of integers, so a whole-register
+        gate on a million-unit family had no expressible form at all.
+        """
+        raw = arguments.get("targets")
+        named = str(arguments.get("group") or "").strip()
+        if isinstance(raw, str):
+            text = raw.strip()
+            lowered = text.lower().replace(" ", "")
+            if lowered == "all":
+                groups = context.pool.groups
+                if named:
+                    group = _group_target(named)
+                elif len(groups) == 1:
+                    group = groups[0]
+                else:
+                    raise ValueError(
+                        '"all" needs a group when the pool holds more than '
+                        f'one group ({len(groups)} are allocated); pass '
+                        'group: <name>'
+                    )
+                return ("whole", group)
+            if lowered.startswith("range(") and lowered.endswith(")"):
+                body = lowered[len("range("):-1]
+                parts = [p for p in body.split(",") if p]
+                if len(parts) != 2:
+                    raise ValueError(
+                        'range targets are written "range(a,b)" with two '
+                        f"addresses, got {text!r}"
+                    )
+                start, stop = int(parts[0]), int(parts[1])
+                if stop <= start:
+                    raise ValueError(
+                        f"the range {text!r} is empty; b must exceed a"
+                    )
+                return list(range(start, stop))
+            raise ValueError(
+                f'the targets string {text!r} is not understood; use "all" '
+                'or "range(a,b)" or a list of addresses'
+            )
+        if isinstance(raw, list):
+            return [int(t) for t in raw]
+        raise ValueError(
+            "targets must be a list of addresses, \"all\" or \"range(a,b)\""
+        )
+
     @tool(
         "vqubit_apply_gate",
         "gate",
@@ -315,18 +380,55 @@ def build_tool_table(context: ToolContext) -> List[Dict[str, Any]]:
         "an automatic inverse, so the operation can be rolled back.",
         {
             "gate": {"type": "string"},
-            "targets": {"type": "array", "items": {"type": "integer"}},
+            "targets": {
+                "description": (
+                    "a list of addresses, the string \"all\" with a group, "
+                    "or the string \"range(a,b)\""
+                )
+            },
+            "group": {"type": "string"},
             "params": {"type": "array", "items": {"type": "number"}},
         },
         ["gate", "targets"],
     )
     def vqubit_apply_gate(arguments: Dict[str, Any]) -> Dict[str, Any]:
         gate = _str(arguments, "gate")
-        targets = [int(t) for t in arguments.get("targets", [])]
         params = [float(p) for p in arguments.get("params", [])]
+        targets = _expand_targets(arguments)
+        if isinstance(targets, tuple) and targets and targets[0] == "whole":
+            group = targets[1]
+            width = context.engine.apply_whole(gate, group, params)
+            return {
+                "gate": gate,
+                "targets": "all",
+                "group": group.name,
+                "gate_width_ops": width,
+                "engine": context.engine.stats(),
+            }
         qubits = [context.pool.qubit(t) for t in targets]
-        context.engine.apply(gate, qubits, params)
-        return {"gate": gate, "targets": targets, "engine": context.engine.stats()}
+        # A one-target gate applied to several addresses is one gate per
+        # address; a two- or three-target gate is one gate over all of them.
+        # Without the distinction, "h on range(1,3)" reached the backend as a
+        # two-target Hadamard and was refused (D17 follow-on).
+        from .engine import _GATE_ARITY
+
+        arity = _GATE_ARITY.get(gate, len(targets) or 1)
+        if arity == 1 and len(qubits) > 1:
+            for qubit in qubits:
+                context.engine.apply(gate, [qubit], params)
+        else:
+            if len(qubits) != arity:
+                raise ValueError(
+                    f"the {gate} gate addresses {arity} units, but "
+                    f"{len(qubits)} were given"
+                )
+            context.engine.apply(gate, qubits, params)
+        return {
+            "gate": gate,
+            "targets": targets,
+            "gate_width_ops": len(targets),
+            "engine": context.engine.stats(),
+        }
 
     @tool(
         "vqubit_measure",
@@ -370,7 +472,14 @@ def build_tool_table(context: ToolContext) -> List[Dict[str, Any]]:
     )
     def vqubit_checkpoint(arguments: Dict[str, Any]) -> Dict[str, Any]:
         marker = context.engine.checkpoint()
-        return {"marker": marker, "journal_length": len(context.engine.trail)}
+        return {
+            "marker": marker,
+            "journal_length": len(context.engine.trail),
+            "note": (
+                "a marker is a journal position, not a private handle; take "
+                "a fresh one for each reversal you intend to measure"
+            ),
+        }
 
     @tool(
         "vqubit_rollback",
@@ -383,7 +492,26 @@ def build_tool_table(context: ToolContext) -> List[Dict[str, Any]]:
     def vqubit_rollback(arguments: Dict[str, Any]) -> Dict[str, Any]:
         marker = _int(arguments, "marker", 0)
         undone = context.engine.rollback(marker)
-        return {"undone": undone, "engine": context.engine.stats()}
+        report = dict(context.engine.last_rollback)
+        report["undone"] = undone
+        report["reversed"] = bool(undone)
+        report["engine"] = context.engine.stats()
+        return report
+
+    @tool(
+        "vqubit_pool_reset",
+        "pool",
+        "Free every allocated unit and return the counters that were freed.  "
+        "The session quota is a ceiling on allocated units, so a run that "
+        "filled the pool must release it before the next run can allocate.",
+    )
+    def vqubit_pool_reset(arguments: Dict[str, Any]) -> Dict[str, Any]:
+        released = context.pool.reset()
+        return {
+            "released": released,
+            "pool": context.pool.describe(),
+            "engine": context.engine.stats(),
+        }
 
     @tool(
         "vqubit_uncompute",
@@ -409,14 +537,19 @@ def build_tool_table(context: ToolContext) -> List[Dict[str, Any]]:
     @tool(
         "vqubit_probability_of_one",
         "gate",
-        "The probability that a logical unit measures one.",
+        "The probability that a logical unit measures one.  The answer is "
+        "a triple: an exact amplitude when the backend can compute one, a "
+        "sampled frequency when it cannot, and the method that produced "
+        "whichever is present.",
         {"index": {"type": "integer", "minimum": 0}},
         ["index"],
     )
     def vqubit_probability_of_one(arguments: Dict[str, Any]) -> Dict[str, Any]:
         index = _int(arguments, "index", 0)
-        probability = context.engine.probability_of_one(context.pool.qubit(index))
-        return {"index": index, "probability_of_one": probability}
+        detail = context.engine.probability_detail(context.pool.qubit(index))
+        out = {"index": index, "probability_of_one": detail.get("exact")}
+        out.update(detail)
+        return out
 
     @tool(
         "vqubit_teleport",

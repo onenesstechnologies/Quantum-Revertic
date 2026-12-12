@@ -98,6 +98,26 @@ class FusionEngine:
         self._inverse: Dict[str, Callable[[], Dict[str, Any]]] = {}
 
     # -- ledger ------------------------------------------------------------
+    def _refuse(self, kind: str, reason: str, inputs: Any = None) -> None:
+        """Record a fusion that was refused, then the caller raises (D10).
+
+        A refusal used to leave the ledger untouched, so an operator who was
+        told "refused" could not find out *what* had been refused or why.  The
+        record is written before the exception so that the ledger is always
+        the complete story.
+        """
+        record = FusionRecord(
+            identifier=self._next_id(kind),
+            kind=kind,
+            created=time.time(),
+            inputs=list(inputs or []),
+            outputs=[],
+            quantum=False,
+            reversible=False,
+            detail={"refused": True, "reason": reason},
+        )
+        self.ledger.append(record)
+
     def _next_id(self, kind: str) -> str:
         self._counter += 1
         return f"fusion-{self._counter:04d}-{kind}"
@@ -207,10 +227,20 @@ class FusionEngine:
         is exact, not an approximation.
         """
         if first.n != second.n:
+            self._refuse(
+                "phase",
+                "the two states must have the same width",
+                [first.describe(), second.describe()],
+            )
             raise FusionError("the two states must have the same width")
         overlap = complex(np.vdot(first.amplitudes, second.amplitudes))
         magnitude = abs(overlap)
         if magnitude < 1e-12:
+            self._refuse(
+                "phase",
+                "the two states are orthogonal, so no relative phase is defined",
+                [first.describe(), second.describe()],
+            )
             raise FusionError(
                 "the two states are orthogonal, so no relative phase is defined"
             )

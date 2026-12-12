@@ -24,6 +24,7 @@ The accounting that matters for the research question is kept separate here:
 from __future__ import annotations
 
 import bisect
+import os
 from typing import Any, Dict, List, Optional, Tuple
 
 from .errors import RepresentationMismatch, ResourceLimitExceeded
@@ -116,8 +117,11 @@ class VQubitGroup:
 class VQubitPool:
     """A pool of individually addressable V-Qubits."""
 
-    #: The largest pool the engine will provision by default.
-    MAX_UNITS = 10_000_000
+    #: The largest pool the engine will provision.  The default is what the
+    #: hosted service runs with; a deployment that has the memory for a
+    #: larger pool raises it with ``VQUBIT_MAX_UNITS`` rather than patching
+    #: the source, so the limit stays one number in one place.
+    MAX_UNITS = int(os.environ.get("VQUBIT_MAX_UNITS", "10000000"))
 
     def __init__(self, name: str = "pool") -> None:
         self.name = name
@@ -162,6 +166,29 @@ class VQubitPool:
         """Allocate a single V-Qubit and return a handle to it."""
         group = self.allocate(1, kind, name, **kwargs)
         return VQubit(self, group.start)
+
+    # -- release -----------------------------------------------------------
+    def reset(self) -> Dict[str, Any]:
+        """Free every unit and report what was released (defect D25).
+
+        The quota is a session-wide ceiling, so a run that allocates ten
+        million units once cannot allocate them again -- every later
+        experiment meets a pool that is already full and the refusal reads
+        like a limit on the experiment rather than on the session.  A reset
+        returns the counters it is replacing, so the caller can record what
+        the freed pool held instead of losing it.
+        """
+        released = {
+            "units": self._unit_count,
+            "groups": len(self._groups),
+            "state_description_bytes": self.state_description_bytes(),
+            "names": [group.name for group in self._groups],
+        }
+        self._groups = []
+        self._starts = []
+        self._next = 0
+        self._unit_count = 0
+        return released
 
     # -- addressing --------------------------------------------------------
     @property
@@ -216,5 +243,9 @@ class VQubitPool:
             "total_units": self._unit_count,
             "group_count": len(self._groups),
             "state_description_bytes": self.state_description_bytes(),
+            "quota": {
+                "max_total_units": self.MAX_UNITS,
+                "remaining_units": max(self.MAX_UNITS - self._unit_count, 0),
+            },
             "groups": [g.describe() for g in self._groups],
         }

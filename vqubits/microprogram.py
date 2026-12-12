@@ -57,6 +57,7 @@ KNOWN_GATES = (
     "ry",
     "rz",
     "cx",
+    "cnot",
     "cz",
     "swap",
     "ccx",
@@ -65,6 +66,24 @@ KNOWN_GATES = (
 
 #: The gates that need a measurement at the end of a reversible program.
 _TERMINAL = "measure"
+
+#: Gate aliases.  ``cnot`` is the name most circuits use for ``cx``, and a
+#: body written with it used to be rejected by the validator that the bulk
+#: path never called (defect D2).  The alias is resolved everywhere a body is
+#: consumed, so it is a real alias rather than a name the validator tolerates.
+GATE_ALIASES = {"cnot": "cx"}
+
+
+def normalise_body(body: Sequence[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """Return ``body`` with every gate alias resolved."""
+    resolved: List[Dict[str, Any]] = []
+    for instruction in body:
+        item = dict(instruction)
+        name = str(item.get("gate", ""))
+        if name in GATE_ALIASES:
+            item["gate"] = GATE_ALIASES[name]
+        resolved.append(item)
+    return resolved
 
 
 @dataclass
@@ -148,8 +167,8 @@ class MicroProgram:
         if self.template is not None and self.versions:
             for version in self.versions:
                 if version.version == self.current_version:
-                    return list(version.body)
-        return list(self.body)
+                    return normalise_body(version.body)
+        return normalise_body(self.body)
 
     def describe(self) -> Dict[str, Any]:
         return {
@@ -254,6 +273,14 @@ class MicroProgramRegistry:
     ) -> ProgramTemplate:
         if name in self.templates:
             raise ValueError(f"a template named {name!r} already exists")
+        report = self.validate(body)
+        if not list(body):
+            raise ValueError("a template body cannot be empty")
+        if not report.get("valid", False):
+            raise ValueError(
+                "the template body does not validate: "
+                + "; ".join(report.get("problems", []))
+            )
         template = ProgramTemplate(name, body)
         template.add_version(body, author="Metis", note="initial template")
         self.templates[name] = template
@@ -286,6 +313,17 @@ class MicroProgramRegistry:
             program.lineage = list(parent.lineage) + [inherit]
             program.current_version = parent.current_version
             program.versions.extend(parent.versions)
+            if not body_list:
+                # Inheriting without adding instructions means "run what the
+                # parent runs".  Installing an empty body produced a program
+                # that executed nothing while claiming to inherit (defect D9).
+                body_list = list(parent.effective_body())
+                program.body = list(body_list)
+        if not body_list:
+            raise ValueError(
+                f"the program {name!r} would have an empty body; a program "
+                "that executes no gate is not installed"
+            )
         program.versions.append(
             ProgramVersion(
                 version=program.current_version + 1,
@@ -310,8 +348,9 @@ class MicroProgramRegistry:
         problems: List[str] = []
         seen_measure = False
         for index, instruction in enumerate(body):
-            name = str(instruction.get("gate", ""))
-            if name not in KNOWN_GATES:
+            raw_name = str(instruction.get("gate", ""))
+            name = GATE_ALIASES.get(raw_name, raw_name)
+            if raw_name not in KNOWN_GATES:
                 problems.append(
                     f"instruction {index} uses the unknown gate {name!r}"
                 )
@@ -328,8 +367,8 @@ class MicroProgramRegistry:
                         )
             arity = {
                 "h": 1, "x": 1, "y": 1, "z": 1, "s": 1, "sdg": 1, "t": 1,
-                "tdg": 1, "rx": 1, "ry": 1, "rz": 1, "cx": 2, "cz": 2,
-                "swap": 2, "ccx": 3, "measure": 1,
+                "tdg": 1, "rx": 1, "ry": 1, "rz": 1, "cx": 2, "cnot": 2,
+                "cz": 2, "swap": 2, "ccx": 3, "measure": 1,
             }.get(name, 0)
             if arity and len(targets) != arity:
                 problems.append(

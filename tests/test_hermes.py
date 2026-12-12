@@ -213,7 +213,12 @@ def test_an_agent_may_not_call_the_bulk_runner(tmp_path: Path):
 
     assert recorder.calls == []
     assert report.outcomes[0].steps[0]["ok"] is False
-    assert "not available" in str(report.outcomes[0].steps[0]["result"])
+    # The refusal names the tool, the cause and the remedy (defect D20), so
+    # a reader can tell a permission boundary from a typo.
+    step = report.outcomes[0].steps[0]["result"]
+    assert "not granted to an agent" in str(step)
+    assert step.get("tool") == "hermes_run_bulk"
+    assert "DENIED_TOOL_PREFIXES" in str(step.get("cause"))
 
 
 def test_the_prompt_states_the_budget_the_loop_enforces(tmp_path: Path):
@@ -470,7 +475,19 @@ def test_the_mcp_catalogue_exposes_the_hermes_group(tmp_path: Path, monkeypatch)
         "hermes_skills",
         "hermes_discoveries",
     } <= names
-    assert len(table) == 127
+    # FIX-2 added the curve group: 127 tools before it, 134 after.  FIX-3
+    # (U6) added vqubit_pool_reset, for 135.  The count is pinned so that a
+    # group cannot appear or vanish silently.
+    assert {
+        "curve_create",
+        "curve_provenance",
+        "curve_order",
+        "curve_add",
+        "curve_mul",
+        "curve_solve",
+        "curve_list",
+    } <= names
+    assert len(table) == 135
 
 
 def test_a_tool_call_from_an_agent_is_audited_like_any_other(tmp_path: Path, monkeypatch):

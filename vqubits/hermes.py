@@ -64,6 +64,7 @@ __all__ = [
     "HermesFramework",
     "AGENT_TOOL_ALLOWLIST",
     "DENIED_TOOL_PREFIXES",
+    "refusal_for",
     "tool_allowed",
 ]
 
@@ -92,6 +93,7 @@ MAX_TASKS_PER_RUN = 50
 #: not start another bulk run, submit its own skill (the framework does
 #: that through the gates) or reset the server.
 AGENT_TOOL_ALLOWLIST: Tuple[str, ...] = (
+    "curve_",
     "symbolic_",
     "algebra_",
     "reconstruct_",
@@ -145,6 +147,36 @@ def tool_allowed(name: str) -> bool:
     if any(name.startswith(prefix) for prefix in DENIED_TOOL_PREFIXES):
         return False
     return any(name.startswith(prefix) for prefix in AGENT_TOOL_ALLOWLIST)
+
+
+def refusal_for(name: str) -> Dict[str, Any]:
+    """A refusal that names the tool, the cause and the remedy (D20).
+
+    The old refusal was one sentence -- "the tool X is not available to an
+    agent" -- which is indistinguishable, from the outside, from calling a
+    tool that does not exist.  A reader could not tell a permission
+    boundary from a typo, so the fleet's failure record could not either.
+    """
+    denied = [p for p in DENIED_TOOL_PREFIXES if name.startswith(p)]
+    if denied:
+        cause = (
+            f"the prefix {denied[0]!r} is on DENIED_TOOL_PREFIXES because "
+            "those tools mutate shared state or start nested work"
+        )
+        remedy = (
+            "none for an agent: this is an operator action, performed "
+            "through the MCP client rather than by the fleet"
+        )
+    else:
+        cause = (
+            "no entry of AGENT_TOOL_ALLOWLIST matches this name, so the "
+            "tool exists (or does not) but is not granted to agents"
+        )
+        remedy = (
+            "an operator adds the tool's prefix to AGENT_TOOL_ALLOWLIST; "
+            "the catalogue in vqubits/hermes.py lists what is granted"
+        )
+    return {"refused": f"the tool {name!r} is not granted to an agent", "tool": name, "cause": cause, "remedy": remedy}
 
 
 # ---------------------------------------------------------------------------
@@ -842,11 +874,15 @@ class HermesAgent:
                 if not isinstance(arguments, dict):
                     arguments = {}
                 if not tool_allowed(name):
-                    result: Any = {
-                        "refused": f"the tool {name!r} is not available to an agent"
-                    }
+                    result: Any = refusal_for(name)
                 elif dispatcher is None:
-                    result = {"refused": "no tool dispatcher is attached"}
+                    result = {
+                        "refused": "no tool dispatcher is attached",
+                        "tool": name,
+                        "cause": "the agent was started without a dispatcher",
+                        "remedy": "start the fleet through the MCP server, "
+                        "which attaches one",
+                    }
                 else:
                     try:
                         result = dispatcher(name, arguments)

@@ -31,7 +31,7 @@ Around that idea this repository contains:
   discovery as a skill.
 * **A native programming language**, `.qrv`, with a lexer, a parser, an
   interpreter, exact rational arithmetic and an explicit error type.
-* **A Model Context Protocol server** exposing **127 documented tools**
+* **A Model Context Protocol server** exposing **135 documented tools**
   over stdio and Streamable HTTP, with input validation, resource quotas,
   execution timeouts and audit logging.
 * **A Rust computational kernel** behind a C ABI, benchmarked against the
@@ -276,7 +276,7 @@ python -m vqubits qrv examples
 
 ## The MCP server
 
-127 tools in 20 groups: registers, gates, symbolic algebra, algebraic
+135 tools in 23 groups: registers, gates, symbolic algebra, algebraic
 reversibility, reconstruction, fusion, operators, proofs, evolution,
 micro-programs, agents, the Hermes fleet, storage, SSD, benchmarks, the
 laboratory, the Rust kernel, the language, interoperability and the
@@ -416,8 +416,8 @@ interpretation.
 | Symbolic engine accuracy | **1.776e-15** |
 | Laboratory experiments | **10 / 10 pass** |
 | Self-test checks | **21 / 21 pass** |
-| Test suite | **115 tests pass** |
-| MCP tools | **127** |
+| Test suite | **289 tests pass** |
+| MCP tools | **135** |
 | Rust kernel | **1.54x** the Python reference |
 
 ---
@@ -479,7 +479,7 @@ vqubits/                the V-Qubit package
   rustkernel.py         the Rust interoperation layer
   qrl/                  the Quantum Revertic language
   mcp_server.py         the MCP server
-  mcp_tools*.py         the 127-tool catalogue
+  mcp_tools*.py         the 135-tool catalogue
   bench.py, report.py   the progressive benchmarks
 rust/qrkernel/          the Rust computational kernel
 examples/               .qrv example programs
