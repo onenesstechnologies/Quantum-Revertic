@@ -394,6 +394,22 @@ class ToolRegistry:
         self.audit = audit if audit is not None else AuditLog()
         self.tools: List[Dict[str, Any]] = build_tool_table(self.context)
         self._by_name: Dict[str, Dict[str, Any]] = {t["name"]: t for t in self.tools}
+        # The Hermes agents call the server's own tools, which means an
+        # agent's call is validated against the same schema, counted against
+        # the same quota and written to the same audit log as a call from a
+        # remote client.  The catalogue the agents are shown is built from
+        # the completed table.
+        self.context.hermes.attach(
+            self.call,
+            [
+                {
+                    "name": tool["name"],
+                    "description": tool["description"],
+                    "inputSchema": tool["inputSchema"],
+                }
+                for tool in self.tools
+            ],
+        )
         self._executor = ThreadPoolExecutor(max_workers=8)
 
     def names(self) -> List[str]:
@@ -622,6 +638,10 @@ def create_app(
       Render's health check
     * ``GET  /tools``  -- the tool catalogue as plain JSON, for a reader
       who wants the list without speaking the protocol
+    * ``GET  /hermes/status`` -- the autonomous fleet, with the API key
+      redacted
+    * ``POST /hermes/bulk``   -- run tasks across the fleet and return the
+      report, for a caller that would rather use HTTP than the protocol
     """
     if not FASTAPI_AVAILABLE:
         raise RuntimeError(
@@ -661,6 +681,7 @@ def create_app(
             "tools": len(server.registry.tools),
             "audit": server.registry.audit.describe(),
             "storage": server.registry.context.storage.usage(),
+            "hermes": server.registry.context.hermes.brief(),
         }
 
     @app.get("/tools")
@@ -670,6 +691,83 @@ def create_app(
             "count": len(server.registry.tools),
             "tools": server.registry.describe(),
         }
+
+    # -- the autonomous fleet ----------------------------------------------
+    @app.get("/hermes/status")
+    async def hermes_status(
+        authorization: Optional[str] = Header(default=None),
+    ) -> Response:
+        """The Hermes framework: models, roster, skills and discoveries.
+
+        The API key is reported as set or missing, never echoed.
+        """
+        if not _authorized(authorization):
+            return JSONResponse({"error": "authentication is required"}, status_code=401)
+        return JSONResponse(server.registry.context.hermes.status())
+
+    @app.post("/hermes/bulk")
+    async def hermes_bulk(
+        request: Request,
+        authorization: Optional[str] = Header(default=None),
+    ) -> Response:
+        """Run tasks across the fleet and return the whole report.
+
+        The run happens in a worker thread so that the event loop keeps
+        answering health checks while ten agents are waiting on a model.
+        The request is bounded by the run's own budget, plus the time the
+        report needs to be written.
+        """
+        if not _authorized(authorization):
+            return JSONResponse({"error": "authentication is required"}, status_code=401)
+        try:
+            body = await request.json()
+        except Exception:
+            return JSONResponse({"error": "the body is not JSON"}, status_code=400)
+        if not isinstance(body, dict):
+            return JSONResponse(
+                {"error": "the body must be an object"}, status_code=400
+            )
+        hermes = server.registry.context.hermes
+        try:
+            budget = float(body.get("budget_seconds") or hermes.config.bulk_budget_seconds)
+        except (TypeError, ValueError):
+            return JSONResponse(
+                {"error": "budget_seconds must be a number"}, status_code=400
+            )
+        budget = max(5.0, min(300.0, budget))
+
+        def run() -> Dict[str, Any]:
+            tasks = body.get("tasks")
+            if not tasks:
+                tasks = hermes.tasks_from_prompt(
+                    str(body.get("prompt") or ""),
+                    int(body.get("count") or 10),
+                    str(body.get("capability") or ""),
+                )
+            return hermes.run_bulk(
+                tasks,
+                auto_install=body.get("auto_install"),
+                parallelism=body.get("parallelism"),
+                budget_seconds=budget,
+            ).describe()
+
+        import asyncio
+
+        loop = asyncio.get_running_loop()
+        try:
+            report = await asyncio.wait_for(
+                loop.run_in_executor(None, run), timeout=budget + 30.0
+            )
+        except asyncio.TimeoutError:
+            return JSONResponse(
+                {"error": "the bulk run did not finish within its budget"},
+                status_code=504,
+            )
+        except Exception as exc:
+            return JSONResponse(
+                {"error": f"{type(exc).__name__}: {exc}"}, status_code=400
+            )
+        return JSONResponse(report)
 
     @app.post("/mcp")
     async def mcp_post(

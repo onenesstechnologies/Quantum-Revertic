@@ -31,6 +31,7 @@ operations it cannot honour exactly.
 
 from __future__ import annotations
 
+import cmath
 import math
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
@@ -95,8 +96,10 @@ def rotation_matrix(name: str, theta: float) -> np.ndarray:
     if name == "ry":
         return np.array([[c, -s], [s, c]], dtype=np.complex128)
     if name == "rz":
+        # The phase is complex, so ``cmath`` is needed here: the
+        # ``math`` module refuses a complex argument.
         return np.array(
-            [[math.exp(-1j * theta / 2), 0], [0, math.exp(1j * theta / 2)]],
+            [[cmath.exp(-1j * theta / 2), 0], [0, cmath.exp(1j * theta / 2)]],
             dtype=np.complex128,
         )
     raise UnsupportedOperation(f"unknown rotation {name!r}")

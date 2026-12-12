@@ -38,6 +38,98 @@ def extend_table(tool, tools: List[Dict[str, Any]], context: Any) -> None:
     """Add the remaining tool groups to the table."""
     from .mcp_tools import _float, _int, _schema, _str
 
+
+    # -- campaign ----------------------------------------------------------
+    @tool(
+        "campaign_techniques",
+        "campaign",
+        "List the forty experimental techniques of the 0.2.0 campaign, "
+        "with their phase, their agent and their capability.",
+        {},
+        [],
+    )
+    def campaign_techniques(arguments: Dict[str, Any]) -> Dict[str, Any]:
+        from .campaign import TECHNIQUES
+        from .campaign.runner import ASSIGNMENTS
+
+        by_number = {
+            number: agent
+            for agent, numbers in ASSIGNMENTS.items()
+            for number in numbers
+        }
+        return {
+            "total": len(TECHNIQUES),
+            "techniques": [
+                dict(
+                    technique.describe(),
+                    agent=by_number.get(technique.number, ""),
+                )
+                for technique in TECHNIQUES
+            ],
+        }
+
+    @tool(
+        "campaign_run",
+        "campaign",
+        "Run one campaign technique and return its full experimental "
+        "record: the hypothesis, the assumptions, the implementation, the "
+        "independent reference, the operations completed, the measurements "
+        "and the verdict.",
+        {"number": {"type": "integer", "minimum": 1, "maximum": 40}},
+        ["number"],
+    )
+    def campaign_run(arguments: Dict[str, Any]) -> Dict[str, Any]:
+        from .campaign import TECHNIQUES
+        from .campaign.runner import CampaignRunner
+
+        number = _int(arguments, "number", 1)
+        chosen = [t for t in TECHNIQUES if t.number == number]
+        if not chosen:
+            raise VQubitError(f"there is no technique {number}")
+        runner = CampaignRunner(chosen)
+        results = runner.run_all()
+        if not results:
+            raise VQubitError(f"technique {number} did not run")
+        return results[0].describe()
+
+    @tool(
+        "campaign_summary",
+        "campaign",
+        "Run the whole campaign and return its summary: how many "
+        "techniques agreed with their independent reference, how many "
+        "operations were completed and how the work was distributed over "
+        "the ten agents.",
+        {},
+        [],
+    )
+    def campaign_summary(arguments: Dict[str, Any]) -> Dict[str, Any]:
+        from .campaign import TECHNIQUES
+        from .campaign.runner import CampaignRunner
+
+        runner = CampaignRunner(TECHNIQUES)
+        runner.run_all()
+        return runner.summary()
+
+    @tool(
+        "campaign_board",
+        "campaign",
+        "Return the campaign's discovery board, with the categories kept "
+        "apart: what was discovered, what was established, what was only "
+        "observed, what was not settled, and what defects were found.",
+        {},
+        [],
+    )
+    def campaign_board(arguments: Dict[str, Any]) -> Dict[str, Any]:
+        from .campaign.board import DiscoveryBoard
+        from .campaign.runner import CampaignRunner
+        from .campaign import TECHNIQUES
+
+        runner = CampaignRunner(TECHNIQUES)
+        results = runner.run_all()
+        board = DiscoveryBoard()
+        board.publish_all(board.collect(results))
+        return board.describe()
+
     # -- symbolic ----------------------------------------------------------
     @tool(
         "symbolic_parse",
@@ -1561,3 +1653,10 @@ def extend_table(tool, tools: List[Dict[str, Any]], context: Any) -> None:
     def server_reset(arguments: Dict[str, Any]) -> Dict[str, Any]:
         undone = context.engine.rollback(0)
         return {"undone": undone, "engine": context.engine.stats()}
+
+    # -- hermes ------------------------------------------------------------
+    # The autonomous fleet lives in its own module so that the bulk runner,
+    # the model client and the installer stay together.
+    from .mcp_tools_hermes import extend_hermes_table
+
+    extend_hermes_table(tool, tools, context)

@@ -41,3 +41,6 @@ _mcp*.py
 .vscode/
 .idea/
 *.swp
+
+# Campaign run artefacts
+docs/campaign/_campaign_run.err

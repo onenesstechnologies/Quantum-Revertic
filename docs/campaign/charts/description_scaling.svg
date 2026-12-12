@@ -1,0 +1,31 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="760" height="380" viewBox="0 0 760 380">
+<rect width="760" height="380" fill="#ffffff"/>
+<text x="16" y="26" font-family="monospace" font-size="15" font-weight="bold" fill="#111111">State description against the number of logical units</text>
+<rect x="78" y="46" width="532" height="272" fill="none" stroke="#dddddd"/>
+<text x="78.0" y="336.0" font-family="monospace" font-size="10" fill="#333333" text-anchor="middle">100</text>
+<text x="184.4" y="336.0" font-family="monospace" font-size="10" fill="#333333" text-anchor="middle">1k</text>
+<text x="290.8" y="336.0" font-family="monospace" font-size="10" fill="#333333" text-anchor="middle">10k</text>
+<text x="397.2" y="336.0" font-family="monospace" font-size="10" fill="#333333" text-anchor="middle">100k</text>
+<text x="503.6" y="336.0" font-family="monospace" font-size="10" fill="#333333" text-anchor="middle">1M</text>
+<text x="610.0" y="336.0" font-family="monospace" font-size="10" fill="#333333" text-anchor="middle">10M</text>
+<polyline points="78.0,302.0 184.4,302.0 290.8,302.0 397.2,302.0 503.6,302.0 610.0,302.0" fill="none" stroke="#2f6f9f" stroke-width="2"/>
+<circle cx="78.0" cy="302.0" r="3.5" fill="#2f6f9f"/>
+<circle cx="184.4" cy="302.0" r="3.5" fill="#2f6f9f"/>
+<circle cx="290.8" cy="302.0" r="3.5" fill="#2f6f9f"/>
+<circle cx="397.2" cy="302.0" r="3.5" fill="#2f6f9f"/>
+<circle cx="503.6" cy="302.0" r="3.5" fill="#2f6f9f"/>
+<circle cx="610.0" cy="302.0" r="3.5" fill="#2f6f9f"/>
+<rect x="622" y="46" width="10" height="10" fill="#2f6f9f"/>
+<text x="638" y="55" font-family="monospace" font-size="10" fill="#222222">compressed family</text>
+<polyline points="78.0,318.0 184.4,270.0 290.8,206.0 397.2,158.0 503.6,110.0 610.0,46.0" fill="none" stroke="#b5651d" stroke-width="2"/>
+<circle cx="78.0" cy="318.0" r="3.5" fill="#b5651d"/>
+<circle cx="184.4" cy="270.0" r="3.5" fill="#b5651d"/>
+<circle cx="290.8" cy="206.0" r="3.5" fill="#b5651d"/>
+<circle cx="397.2" cy="158.0" r="3.5" fill="#b5651d"/>
+<circle cx="503.6" cy="110.0" r="3.5" fill="#b5651d"/>
+<circle cx="610.0" cy="46.0" r="3.5" fill="#b5651d"/>
+<rect x="622" y="66" width="10" height="10" fill="#b5651d"/>
+<text x="638" y="75" font-family="monospace" font-size="10" fill="#222222">dense state (bytes/64)</text>
+<text x="344" y="368" font-family="monospace" font-size="11" fill="#333333" text-anchor="middle">logical units (log scale)</text>
+<text x="16" y="182" font-family="monospace" font-size="11" fill="#333333" text-anchor="middle" transform="rotate(-90 16 182)">description bytes (log scale)</text>
+</svg>

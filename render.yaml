@@ -40,6 +40,31 @@ services:
       # the server is open, which suits a public open-source deployment.
       - key: VQUBIT_MCP_TOKEN
         sync: false
+      # The autonomous fleet.  The API key is the only value that has to be
+      # supplied in the dashboard: add it and the ten agents can reach the
+      # two models named below.  Until it is set, /health and
+      # /hermes/status report the framework as unconfigured and no task
+      # pretends to have run.
+      - key: OLLAMA_API_KEY
+        sync: false
+      - key: OLLAMA_BASE_URL
+        value: https://ollama.com/v1
+      - key: HERMES_MODEL
+        value: deepseek-v4.1-flash:cloud
+      - key: HERMES_FALLBACK_MODEL
+        value: glm-5.3-flash:cloud
+      # The installed skills and the discovery board live on the disk, so
+      # they survive a deploy.
+      - key: HERMES_ROOT
+        value: /storage/hermes
+      - key: HERMES_MAX_PARALLEL
+        value: 10
+      - key: HERMES_AUTO_INSTALL
+        value: true
+      # A bulk run's wall-clock budget is bounded by the server's own
+      # per-call limit, so the request cannot outlive the connection.
+      - key: HERMES_BULK_BUDGET
+        value: 90
     disk:
       name: vqubits-storage
       mountPath: /storage

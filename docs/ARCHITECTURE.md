@@ -323,7 +323,60 @@ This is the section that matters most.
 
 ---
 
-## 14. Running it
+## 14. The campaign layer
+
+The 0.2.0 campaign sits above the engine and below the report:
+
+```
+    campaign/records.py    the ten required fields, as a dataclass
+    campaign/context.py    the seed, the pool, the engine and the storage
+    campaign/phase1..4.py  the forty techniques
+    campaign/runner.py     the assignment, the execution and the measurement
+    campaign/board.py      the discovery board and its categories
+    campaign/charts.py     SVG charts, written by hand
+    campaign/report.py     the forty documents, the JSON and the charts
+```
+
+Two rules govern the layer.
+
+**The record is complete or the technique did not run.**  The ten
+required fields are constructor arguments, so a technique cannot forget
+one: a missing argument is a ``TypeError`` at import time rather than a
+blank cell in a report.
+
+**A compressed description is never counted as a computation.**  The
+campaign keeps ``logical_units`` apart from ``gates_executed`` and from
+``operations_completed`` everywhere, exactly as the rest of the project
+does.  Technique 21 describes ten million logical units in 64 bytes and
+runs no gate at all; the record says both things.
+
+### The assignment
+
+Each of the ten agents is given four techniques, written out in
+``campaign/runner.py`` so that the balance is visible rather than
+emergent.  The capability router still records the routing in the
+shared experiment registry, and where the two disagree the disagreement
+is recorded too.
+
+### The categories
+
+The board keeps five categories apart, because "the campaign confirmed
+something" and "the campaign discovered something" are different claims:
+
+| Category | What it means |
+| --- | --- |
+| `discovery` | a result a second, independent implementation confirmed |
+| `established` | a technique that confirmed something already known |
+| `observation` | numerical evidence that was not turned into a proof |
+| `unproven hypothesis` | a technique that did not settle its question |
+| `defect` | a fault in the implementation that an experiment exposed |
+
+Nothing reaches the `discovery` category by being new.  It reaches it by
+being verified twice.
+
+---
+
+## 15. Running it
 
 ```bash
 python -m vqubits self-test          # 21 built-in checks
@@ -336,4 +389,3 @@ python -m vqubits mcp                # the MCP server over stdio
 The engine needs only `numpy`.  `cirq`, `qiskit` and `sympy` are used by the
 test suite and by the optional interop paths, and the engine degrades
 gracefully without them.
-

@@ -1,0 +1,125 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="760" height="320" viewBox="0 0 760 320">
+<rect width="760" height="320" fill="#ffffff"/>
+<text x="16" y="26" font-family="monospace" font-size="15" font-weight="bold" fill="#111111">Operations completed per technique</text>
+<rect x="210" y="44.0" width="0.0" height="3.8" fill="#2f6f9f"/>
+<text x="202" y="47.0" font-family="monospace" font-size="11" fill="#222222" text-anchor="end">01 symbolic_fusion</text>
+<text x="216.0" y="47.0" font-family="monospace" font-size="10" fill="#444444">3</text>
+<rect x="210" y="50.2" width="0.0" height="3.8" fill="#2f6f9f"/>
+<text x="202" y="53.2" font-family="monospace" font-size="11" fill="#222222" text-anchor="end">02 equation_evolution</text>
+<text x="216.0" y="53.2" font-family="monospace" font-size="10" fill="#444444">2</text>
+<rect x="210" y="56.4" width="0.1" height="3.8" fill="#2f6f9f"/>
+<text x="202" y="59.4" font-family="monospace" font-size="11" fill="#222222" text-anchor="end">03 agent_to_operator</text>
+<text x="216.1" y="59.4" font-family="monospace" font-size="10" fill="#444444">64</text>
+<rect x="210" y="62.6" width="0.0" height="3.8" fill="#2f6f9f"/>
+<text x="202" y="65.6" font-family="monospace" font-size="11" fill="#222222" text-anchor="end">04 canonical_representation</text>
+<text x="216.0" y="65.6" font-family="monospace" font-size="10" fill="#444444">12</text>
+<rect x="210" y="68.8" width="0.2" height="3.8" fill="#2f6f9f"/>
+<text x="202" y="71.8" font-family="monospace" font-size="11" fill="#222222" text-anchor="end">05 geometric_transformation</text>
+<text x="216.2" y="71.8" font-family="monospace" font-size="10" fill="#444444">108</text>
+<rect x="210" y="75.0" width="0.3" height="3.8" fill="#2f6f9f"/>
+<text x="202" y="78.0" font-family="monospace" font-size="11" fill="#222222" text-anchor="end">06 finite_field_reasoning</text>
+<text x="216.3" y="78.0" font-family="monospace" font-size="10" fill="#444444">191</text>
+<rect x="210" y="81.2" width="0.0" height="3.8" fill="#2f6f9f"/>
+<text x="202" y="84.2" font-family="monospace" font-size="11" fill="#222222" text-anchor="end">07 symbolic_compression</text>
+<text x="216.0" y="84.2" font-family="monospace" font-size="10" fill="#444444">3</text>
+<rect x="210" y="87.4" width="0.0" height="3.8" fill="#2f6f9f"/>
+<text x="202" y="90.4" font-family="monospace" font-size="11" fill="#222222" text-anchor="end">08 multi_representation</text>
+<text x="216.0" y="90.4" font-family="monospace" font-size="10" fill="#444444">3</text>
+<rect x="210" y="93.6" width="0.0" height="3.8" fill="#2f6f9f"/>
+<text x="202" y="96.6" font-family="monospace" font-size="11" fill="#222222" text-anchor="end">09 algebraic_invariant</text>
+<text x="216.0" y="96.6" font-family="monospace" font-size="10" fill="#444444">8</text>
+<rect x="210" y="99.8" width="0.0" height="3.8" fill="#2f6f9f"/>
+<text x="202" y="102.8" font-family="monospace" font-size="11" fill="#222222" text-anchor="end">10 mathematical_decomposition</text>
+<text x="216.0" y="102.8" font-family="monospace" font-size="10" fill="#444444">3</text>
+<rect x="210" y="106.0" width="0.0" height="3.8" fill="#2f6f9f"/>
+<text x="202" y="109.0" font-family="monospace" font-size="11" fill="#222222" text-anchor="end">11 reversible_operator_fusion</text>
+<text x="216.0" y="109.0" font-family="monospace" font-size="10" fill="#444444">8</text>
+<rect x="210" y="112.2" width="0.0" height="3.8" fill="#2f6f9f"/>
+<text x="202" y="115.2" font-family="monospace" font-size="11" fill="#222222" text-anchor="end">12 history_reconstruction</text>
+<text x="216.0" y="115.2" font-family="monospace" font-size="10" fill="#444444">9</text>
+<rect x="210" y="118.4" width="0.0" height="3.8" fill="#2f6f9f"/>
+<text x="202" y="121.4" font-family="monospace" font-size="11" fill="#222222" text-anchor="end">13 information_loss</text>
+<text x="216.0" y="121.4" font-family="monospace" font-size="10" fill="#444444">4</text>
+<rect x="210" y="124.6" width="0.0" height="3.8" fill="#2f6f9f"/>
+<text x="202" y="127.6" font-family="monospace" font-size="11" fill="#222222" text-anchor="end">14 synthetic_reconstruction</text>
+<text x="216.0" y="127.6" font-family="monospace" font-size="10" fill="#444444">12</text>
+<rect x="210" y="130.8" width="0.0" height="3.8" fill="#2f6f9f"/>
+<text x="202" y="133.8" font-family="monospace" font-size="11" fill="#222222" text-anchor="end">15 bidirectional_validation</text>
+<text x="216.0" y="133.8" font-family="monospace" font-size="10" fill="#444444">8</text>
+<rect x="210" y="137.0" width="0.0" height="3.8" fill="#2f6f9f"/>
+<text x="202" y="140.0" font-family="monospace" font-size="11" fill="#222222" text-anchor="end">16 reversible_arithmetic</text>
+<text x="216.0" y="140.0" font-family="monospace" font-size="10" fill="#444444">16</text>
+<rect x="210" y="143.2" width="0.0" height="3.8" fill="#2f6f9f"/>
+<text x="202" y="146.2" font-family="monospace" font-size="11" fill="#222222" text-anchor="end">17 state_reincarnation</text>
+<text x="216.0" y="146.2" font-family="monospace" font-size="10" fill="#444444">2</text>
+<rect x="210" y="149.4" width="0.0" height="3.8" fill="#2f6f9f"/>
+<text x="202" y="152.4" font-family="monospace" font-size="11" fill="#222222" text-anchor="end">18 provenance_fusion</text>
+<text x="216.0" y="152.4" font-family="monospace" font-size="10" fill="#444444">3</text>
+<rect x="210" y="155.6" width="0.0" height="3.8" fill="#2f6f9f"/>
+<text x="202" y="158.6" font-family="monospace" font-size="11" fill="#222222" text-anchor="end">19 constraint_consistency</text>
+<text x="216.0" y="158.6" font-family="monospace" font-size="10" fill="#444444">12</text>
+<rect x="210" y="161.8" width="0.0" height="3.8" fill="#2f6f9f"/>
+<text x="202" y="164.8" font-family="monospace" font-size="11" fill="#222222" text-anchor="end">20 reversible_checkpoints</text>
+<text x="216.0" y="164.8" font-family="monospace" font-size="10" fill="#444444">4</text>
+<rect x="210" y="168.0" width="0.1" height="3.8" fill="#2f6f9f"/>
+<text x="202" y="171.0" font-family="monospace" font-size="11" fill="#222222" text-anchor="end">21 symbolic_superposition</text>
+<text x="216.1" y="171.0" font-family="monospace" font-size="10" fill="#444444">64</text>
+<rect x="210" y="174.2" width="0.0" height="3.8" fill="#2f6f9f"/>
+<text x="202" y="177.2" font-family="monospace" font-size="11" fill="#222222" text-anchor="end">22 structured_entanglement</text>
+<text x="216.0" y="177.2" font-family="monospace" font-size="10" fill="#444444">2</text>
+<rect x="210" y="180.4" width="0.0" height="3.8" fill="#2f6f9f"/>
+<text x="202" y="183.4" font-family="monospace" font-size="11" fill="#222222" text-anchor="end">23 interference_verification</text>
+<text x="216.0" y="183.4" font-family="monospace" font-size="10" fill="#444444">3</text>
+<rect x="210" y="186.6" width="0.4" height="3.8" fill="#2f6f9f"/>
+<text x="202" y="189.6" font-family="monospace" font-size="11" fill="#222222" text-anchor="end">24 deterministic_branch</text>
+<text x="216.4" y="189.6" font-family="monospace" font-size="10" fill="#444444">200</text>
+<rect x="210" y="192.8" width="0.0" height="3.8" fill="#2f6f9f"/>
+<text x="202" y="195.8" font-family="monospace" font-size="11" fill="#222222" text-anchor="end">25 simulated_teleportation</text>
+<text x="216.0" y="195.8" font-family="monospace" font-size="10" fill="#444444">6</text>
+<rect x="210" y="199.0" width="0.2" height="3.8" fill="#2f6f9f"/>
+<text x="202" y="202.0" font-family="monospace" font-size="11" fill="#222222" text-anchor="end">26 program_inheritance</text>
+<text x="216.2" y="202.0" font-family="monospace" font-size="10" fill="#444444">128</text>
+<rect x="210" y="205.2" width="0.0" height="3.8" fill="#2f6f9f"/>
+<text x="202" y="208.2" font-family="monospace" font-size="11" fill="#222222" text-anchor="end">27 operator_mutation</text>
+<text x="216.0" y="208.2" font-family="monospace" font-size="10" fill="#444444">4</text>
+<rect x="210" y="211.4" width="0.0" height="3.8" fill="#2f6f9f"/>
+<text x="202" y="214.4" font-family="monospace" font-size="11" fill="#222222" text-anchor="end">28 collective_program_fusion</text>
+<text x="216.0" y="214.4" font-family="monospace" font-size="10" fill="#444444">4</text>
+<rect x="210" y="217.6" width="0.0" height="3.8" fill="#2f6f9f"/>
+<text x="202" y="220.6" font-family="monospace" font-size="11" fill="#222222" text-anchor="end">29 dynamic_representation</text>
+<text x="216.0" y="220.6" font-family="monospace" font-size="10" fill="#444444">9</text>
+<rect x="210" y="223.8" width="7.5" height="3.8" fill="#2f6f9f"/>
+<text x="202" y="226.8" font-family="monospace" font-size="11" fill="#222222" text-anchor="end">30 state_migration</text>
+<text x="223.5" y="226.8" font-family="monospace" font-size="10" fill="#444444">4096</text>
+<rect x="210" y="230.0" width="1.9" height="3.8" fill="#2f6f9f"/>
+<text x="202" y="233.0" font-family="monospace" font-size="11" fill="#222222" text-anchor="end">31 conjecture_generation</text>
+<text x="217.9" y="233.0" font-family="monospace" font-size="10" fill="#444444">1024</text>
+<rect x="210" y="236.2" width="0.1" height="3.8" fill="#2f6f9f"/>
+<text x="202" y="239.2" font-family="monospace" font-size="11" fill="#222222" text-anchor="end">32 counterexample_agents</text>
+<text x="216.1" y="239.2" font-family="monospace" font-size="10" fill="#444444">32</text>
+<rect x="210" y="242.4" width="0.2" height="3.8" fill="#2f6f9f"/>
+<text x="202" y="245.4" font-family="monospace" font-size="11" fill="#222222" text-anchor="end">33 proof_fusion</text>
+<text x="216.2" y="245.4" font-family="monospace" font-size="10" fill="#444444">97</text>
+<rect x="210" y="248.6" width="0.1" height="3.8" fill="#2f6f9f"/>
+<text x="202" y="251.6" font-family="monospace" font-size="11" fill="#222222" text-anchor="end">34 agentic_peer_review</text>
+<text x="216.1" y="251.6" font-family="monospace" font-size="10" fill="#444444">32</text>
+<rect x="210" y="254.8" width="0.0" height="3.8" fill="#2f6f9f"/>
+<text x="202" y="257.8" font-family="monospace" font-size="11" fill="#222222" text-anchor="end">35 self_programming</text>
+<text x="216.0" y="257.8" font-family="monospace" font-size="10" fill="#444444">7</text>
+<rect x="210" y="261.0" width="0.1" height="3.8" fill="#2f6f9f"/>
+<text x="202" y="264.0" font-family="monospace" font-size="11" fill="#222222" text-anchor="end">36 complexity_analysis</text>
+<text x="216.1" y="264.0" font-family="monospace" font-size="10" fill="#444444">80</text>
+<rect x="210" y="267.2" width="0.0" height="3.8" fill="#2f6f9f"/>
+<text x="202" y="270.2" font-family="monospace" font-size="11" fill="#222222" text-anchor="end">37 representation_competition</text>
+<text x="216.0" y="270.2" font-family="monospace" font-size="10" fill="#444444">3</text>
+<rect x="210" y="273.4" width="480.0" height="3.8" fill="#2f6f9f"/>
+<text x="202" y="276.4" font-family="monospace" font-size="11" fill="#222222" text-anchor="end">38 ssd_symbolic</text>
+<text x="696.0" y="276.4" font-family="monospace" font-size="10" fill="#444444">2.621e+05</text>
+<rect x="210" y="279.6" width="0.0" height="3.8" fill="#2f6f9f"/>
+<text x="202" y="282.6" font-family="monospace" font-size="11" fill="#222222" text-anchor="end">39 cross_language</text>
+<text x="216.0" y="282.6" font-family="monospace" font-size="10" fill="#444444">4</text>
+<rect x="210" y="285.8" width="0.0" height="3.8" fill="#2f6f9f"/>
+<text x="202" y="288.8" font-family="monospace" font-size="11" fill="#222222" text-anchor="end">40 discovery_registry</text>
+<text x="216.0" y="288.8" font-family="monospace" font-size="10" fill="#444444">1</text>
+<line x1="210" y1="44" x2="210" y2="292" stroke="#cccccc" stroke-width="1"/>
+</svg>

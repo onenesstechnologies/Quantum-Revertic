@@ -1,0 +1,23 @@
+// A symbolic superposition, in the native language.
+//
+// Technique 21 of the 0.2.0 campaign describes a *family* of quantum
+// states rather than enumerating them: the GHZ family holds ten million
+// logical units in a description of constant size.
+//
+// The language's register declaration is the same idea at a size a
+// reader can check by hand.
+
+register family: Int = 10 kind "ghz_family";
+
+// The whole register is one gate target: the family accepts a gate only
+// when it is applied to every unit at once.
+gate x(family);
+gate z(family);
+gate s(family);
+
+let size = family.size;
+let kind = family.kind;
+
+// The description does not grow with the number of units.  The campaign
+// measures this: a million units cost the same sixty-four bytes as one.
+let description = family.kind;

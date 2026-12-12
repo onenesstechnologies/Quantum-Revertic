@@ -1,0 +1,21 @@
+{
+  "name": "campaign",
+  "version": "0.2.0",
+  "description": "The Quantum Revertic 0.2.0 experimental campaign: forty techniques in four phases, each with a hypothesis, an independent reference, a measured verdict and a recorded limitation.",
+  "entry": "SKILL.md",
+  "package": "vqubits",
+  "requires": {
+    "python": ">=3.9",
+    "numpy": ">=1.22"
+  },
+  "optional": {
+    "cirq": "independent reference simulator for the campaign's checks",
+    "sympy": "independent symbolic reference for the campaign's checks",
+    "psutil": "peak resident memory measurement on Windows"
+  },
+  "commands": [
+    "python -m vqubits campaign --report docs/campaign",
+    "python -m vqubits campaign --phase 3",
+    "python -m vqubits self-test"
+  ]
+}

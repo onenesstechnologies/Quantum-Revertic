@@ -29,7 +29,7 @@ __all__ = ["MCPServer", "serve_stdio", "PROTOCOL_VERSION"]
 #: The MCP protocol revision this server implements.
 PROTOCOL_VERSION = "2024-11-05"
 
-SERVER_INFO = {"name": "quantum-revertic-vqubits", "version": "0.1.0"}
+SERVER_INFO = {"name": "quantum-revertic-vqubits", "version": "0.2.0"}
 
 
 def _schema(properties: Dict[str, Any], required: List[str]) -> Dict[str, Any]:

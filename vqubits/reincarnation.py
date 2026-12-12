@@ -233,12 +233,29 @@ def _generator(chars: np.ndarray, phase: int):
 
 
 def _dense_to_symbolic(dense: DenseState) -> Representation:
-    from .reps import SymbolicState
+    """Move a dense state into the symbolic backend.
 
+    The symbolic backend describes a *product* of per-qubit two-vectors
+    whose entries are symbolic amplitudes, so the state must be
+    separable.  The amplitudes are wrapped in ``cconst`` so that they
+    are symbolic expressions rather than bare complex numbers: the
+    backend asks every amplitude for its free variables, and a bare
+    number has none to give.
+    """
+    from .reps import SymbolicState
+    from .symbolic import cconst
+
+    if not _is_separable(dense.amplitudes, dense.n):
+        raise UnsupportedOperation(
+            "the state is entangled, so the symbolic representation cannot "
+            "describe it exactly"
+        )
+    vectors = _factor_product(dense.amplitudes, dense.n)
     symbolic = SymbolicState(dense.n)
     symbolic.vectors = [
-        [complex(dense.amplitudes[0]), complex(dense.amplitudes[1])],
-    ] * dense.n
+        (cconst(complex(vectors[qubit, 0])), cconst(complex(vectors[qubit, 1])))
+        for qubit in range(dense.n)
+    ]
     return symbolic
 
 
@@ -258,6 +275,28 @@ def _convert(dense: DenseState, target: str) -> Representation:
     raise UnsupportedOperation(f"there is no migration to {target!r}")
 
 
+def _materialise(representation: Representation) -> Optional[np.ndarray]:
+    """The state vector of a representation, when it has one.
+
+    The compressed backends do not all materialise the same way: the
+    dense backend has ``to_dense``, while the symbolic backend refuses
+    to materialise and offers ``evaluate`` instead.  Both are tried, so
+    that a migration into the symbolic backend can still be verified
+    rather than being refused for the want of a comparison.
+    """
+    try:
+        return representation.to_dense()
+    except UnsupportedOperation:
+        pass
+    evaluator = getattr(representation, "evaluate", None)
+    if evaluator is None:
+        return None
+    try:
+        return np.asarray(evaluator(), dtype=np.complex128)
+    except Exception:
+        return None
+
+
 def verify_faithful(before: Representation, after: Representation) -> Tuple[bool, float]:
     """Compare two descriptions and report whether they agree.
 
@@ -266,10 +305,9 @@ def verify_faithful(before: Representation, after: Representation) -> Tuple[bool
     materialised, and the difference in the global phase is ignored because
     a global phase is not a difference in the physics.
     """
-    try:
-        left = before.to_dense()
-        right = after.to_dense()
-    except UnsupportedOperation:
+    left = _materialise(before)
+    right = _materialise(after)
+    if left is None or right is None:
         return False, float("inf")
     if left.shape != right.shape:
         return False, float("inf")

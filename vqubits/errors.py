@@ -75,6 +75,16 @@ class AuditError(VQubitError):
     """The audit log could not be written or read."""
 
 
+class ModelUnavailable(VQubitError):
+    """No model in the chain produced an answer.
+
+    Raised when the deployment has no API key, when the endpoint cannot be
+    reached, or when every model in the fallback chain failed.  The
+    message names every attempt, so a failed run says why it failed
+    instead of looking like a task that produced no result.
+    """
+
+
 __all__ = [
     "VQubitError",
     "UnsupportedOperation",
@@ -90,4 +100,5 @@ __all__ = [
     "LanguageError",
     "QuotaExceeded",
     "AuditError",
+    "ModelUnavailable",
 ]

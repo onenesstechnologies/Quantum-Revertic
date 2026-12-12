@@ -11,6 +11,7 @@ from __future__ import annotations
 import json
 import os
 import platform
+import re
 import sys
 import time
 from pathlib import Path
@@ -23,22 +24,55 @@ from .bench import BenchmarkSuite
 __all__ = ["build_report", "write_report", "environment", "redact"]
 
 
+#: A Windows user directory, whatever the account is called.
+#:
+#: The home directory is known at run time, but a report can also contain a
+#: path built by another account (a temporary directory created by a
+#: sandbox, for instance).  The pattern catches those too, so that no
+#: account name survives into a published artefact.  The separator is
+#: matched greedily, because a path inside an embedded JSON document has
+#: its backslashes escaped and therefore doubled.
+#: The Windows application-data directory, whatever the account is called.
+#:
+#: A temporary directory underneath it says nothing about the mathematics, but
+#: it does describe the account's private directory tree, and a published
+#: artefact is supposed to name the device rather than the account.  The whole
+#: chain is replaced by one placeholder.
+_WINDOWS_APPDATA = re.compile(
+    r"(?i)\bAppData(?:[\\/]+(?:Local|Roaming))?(?:[\\/]+Temp)?"
+    r"(?:[\\/]+tmp[A-Za-z0-9_.-]+)?"
+)
+
+_WINDOWS_USER = re.compile(r"(?i)([A-Z]:[\\/]+Users[\\/]+)[^\\/\s\"'|,;]+")
+
+
 def redact(value: Any) -> Any:
     """Replace the local user directory in a path with a placeholder.
 
     A published report should say *which* device was used, not the name of
     the account that ran the measurement.  The drive letter and the rest of
     the path are kept, because they are the informative part.
+
+    The redaction is applied to the whole payload rather than to one
+    field, because a path can turn up anywhere: in an environment
+    description, in the storage provenance, or inside an experiment's
+    recorded detail.
     """
     home = os.path.expanduser("~")
-    if not home or home == os.sep:
-        return value
     if isinstance(value, str):
-        return value.replace(home, "<home>")
+        text = value
+        if home and home != os.sep:
+            # The plain form, and the JSON-escaped form of the same path.
+            text = text.replace(home, "<home>")
+            text = text.replace(home.replace("\\", "\\\\"), "<home>")
+        text = _WINDOWS_APPDATA.sub("<profile>", text)
+        return _WINDOWS_USER.sub(r"\1<user>", text)
     if isinstance(value, dict):
         return {key: redact(item) for key, item in value.items()}
     if isinstance(value, list):
         return [redact(item) for item in value]
+    if isinstance(value, tuple):
+        return tuple(redact(item) for item in value)
     return value
 
 #: The honest statement of what this architecture does and does not claim.

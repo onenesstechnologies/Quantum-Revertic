@@ -79,7 +79,7 @@ class Proposal:
     source: str
     author: str = "Hephaestus"
     invariants: List[Dict[str, Any]] = field(default_factory=list)
-    version: str = "0.1.0"
+    version: str = "0.2.0"
     notes: str = ""
 
     def describe(self) -> Dict[str, Any]:
@@ -212,11 +212,18 @@ class EvolutionPipeline:
         board: Optional[DiscoveryBoard] = None,
         verifier: str = "Sentinel",
         max_depth: int = 3,
+        skip_regression: bool = False,
     ) -> None:
         self.library = library if library is not None else SkillLibrary()
         self.board = board if board is not None else DiscoveryBoard()
         self.verifier = verifier
         self.max_depth = int(max_depth)
+        # The regression gate runs the whole test suite, which is the right
+        # thing for an interactive submission and the wrong thing for a
+        # bulk run inside a server whose per-call limit is two minutes.
+        # The framework therefore asks for the gate to be skipped and
+        # reports that it was skipped; the gate is still present.
+        self.skip_regression = bool(skip_regression)
         self.depth = 0
 
     # -- gate 1 ------------------------------------------------------------
@@ -393,6 +400,12 @@ class EvolutionPipeline:
         exercised from inside a test run, because re-entering the suite would
         recurse.  The skip is reported rather than hidden.
         """
+        if self.skip_regression:
+            return GateResult(
+                "7_regression_testing",
+                True,
+                {"reason": "skipped: this pipeline was created with skip_regression"},
+            )
         if os.environ.get("VQUBIT_SKIP_REGRESSION"):
             return GateResult(
                 "7_regression_testing",

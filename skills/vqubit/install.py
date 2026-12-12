@@ -1,9 +1,13 @@
-"""Install the V-Qubit skill into a Cline skills directory.
+"""Install the Quantum Revertic skills into a Cline skills directory.
 
 Run with ``python skills/vqubit/install.py``.  The default target is the
-user's Cline skills directory (``~/.cline/skills``); pass a different path to
-install somewhere else.  The install is additive: an existing installation is
-replaced, but nothing else in the target directory is touched.
+user's Cline skills directory (``~/.cline/skills``); pass a different path
+to install somewhere else.  The install is additive: an existing
+installation is replaced, but nothing else in the target directory is
+touched.
+
+Every skill directory under ``skills/`` is installed, so the campaign
+skill and the V-Qubit skill are installed together.
 """
 
 from __future__ import annotations
@@ -13,9 +17,12 @@ import json
 import shutil
 import sys
 from pathlib import Path
+from typing import List
 
 HERE = Path(__file__).resolve().parent
-SKILL_NAME = "vqubit"
+SKILLS_ROOT = HERE.parent
+
+#: The files that make up a skill.
 FILES = ("SKILL.md", "skill.json")
 
 
@@ -28,19 +35,36 @@ def default_target() -> Path:
     return home / ".cline" / "skills"
 
 
-def install(target: Path) -> Path:
-    """Copy the skill into ``target`` and return the installed directory."""
-    destination = Path(target) / SKILL_NAME
+def skill_directories() -> List[Path]:
+    """Every skill directory that can be installed."""
+    out: List[Path] = []
+    for entry in sorted(SKILLS_ROOT.iterdir()):
+        if not entry.is_dir():
+            continue
+        if (entry / "SKILL.md").exists() and (entry / "skill.json").exists():
+            out.append(entry)
+    return out
+
+
+def install_one(source: Path, target: Path) -> Path:
+    """Copy one skill into ``target`` and return the installed directory."""
+    destination = target / source.name
     destination.mkdir(parents=True, exist_ok=True)
     for name in FILES:
-        source = HERE / name
-        if source.exists():
-            shutil.copy2(source, destination / name)
+        origin = source / name
+        if origin.exists():
+            shutil.copy2(origin, destination / name)
     manifest = json.loads((destination / "skill.json").read_text(encoding="utf-8"))
     print(f"installed the {manifest['name']} skill v{manifest['version']}")
     print(f"  into: {destination}")
     print(f"  files: {', '.join(sorted(p.name for p in destination.iterdir()))}")
     return destination
+
+
+def install(target: Path) -> List[Path]:
+    """Install every skill and return the directories written."""
+    target.mkdir(parents=True, exist_ok=True)
+    return [install_one(source, target) for source in skill_directories()]
 
 
 def main(argv=None) -> int:
@@ -57,10 +81,12 @@ def main(argv=None) -> int:
     )
     args = parser.parse_args(argv)
     if args.list:
-        for name in FILES:
-            path = HERE / name
-            if path.exists():
-                print(f"{name}: {path.stat().st_size} bytes")
+        for source in skill_directories():
+            print(source.name)
+            for name in FILES:
+                origin = source / name
+                if origin.exists():
+                    print(f"  {name}: {origin.stat().st_size} bytes")
         return 0
     target = Path(args.target) if args.target else default_target()
     install(target)

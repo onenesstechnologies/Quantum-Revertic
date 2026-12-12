@@ -55,6 +55,7 @@ from .discovery import ProofEngine
 from .engine import VQEngine
 from .errors import VQubitError
 from .fusion import FusionEngine
+from .hermes import HermesFramework
 from .laboratory import Laboratory
 from .microprogram import MicroProgramRegistry
 from .operator_fusion import Operator, OperatorRegistry, fuse_operators
@@ -81,6 +82,7 @@ class ToolContext:
     fusion: FusionEngine = field(init=False)
     operators: OperatorRegistry = field(default_factory=OperatorRegistry)
     fleet: AgentFleet = field(init=False)
+    hermes: HermesFramework = field(init=False)
     storage: StorageManager = field(init=False)
     programs: MicroProgramRegistry = field(default_factory=MicroProgramRegistry)
     proofs: ProofEngine = field(default_factory=ProofEngine)
@@ -90,6 +92,7 @@ class ToolContext:
         self.engine = VQEngine(self.pool, seed=17)
         self.fusion = FusionEngine(self.pool)
         self.fleet = AgentFleet(pool=self.pool)
+        self.hermes = HermesFramework()
         self.storage = StorageManager()
 
     def note_call(self) -> int:
@@ -102,6 +105,7 @@ class ToolContext:
             "engine": self.engine.stats(),
             "operators": self.operators.names(),
             "agents": [agent.name for agent in self.fleet],
+            "hermes": self.hermes.brief(),
             "calls": self.calls,
         }
 

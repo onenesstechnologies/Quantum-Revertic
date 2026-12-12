@@ -1,0 +1,22 @@
+// The campaign's reversible checkpoint, in the native language.
+//
+// Technique 20 of the 0.2.0 campaign shows that a checkpoint restores
+// the complete computational state -- the quantum state *and* the
+// position of the random-number generator -- so a measurement that is
+// rolled back draws the same branch again.
+//
+// A reversible function is the language's way of expressing the same
+// property: calling it leaves the register exactly as it found it.
+
+register q: Int = 2 kind "dense";
+
+reversible fn touch(r: Qubit) -> Int {
+    gate h(r);
+    return 0;
+}
+
+// The function is called on one qubit of the register.  Because it is
+// reversible, the qubit is back where it started afterwards.
+touch(q[0]);
+
+let size = q.size;

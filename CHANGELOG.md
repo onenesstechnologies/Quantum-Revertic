@@ -4,9 +4,88 @@ All notable changes to this project are recorded here.  The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project
 uses [semantic versioning](https://semver.org/).
 
+## [Unreleased]
+
+### Added
+
+* **The Hermes framework** (`vqubits.hermes`).  Ten autonomous agents on an
+  OpenAI-compatible model endpoint, each with the mandate of its role and
+  access to the engine's own tools.  The primary model is
+  `deepseek-v4.1-flash:cloud` and the fallback is `glm-5.3-flash:cloud`;
+  the attempt chain is returned with every answer.  The only value a
+  deployment has to supply is `OLLAMA_API_KEY`.
+* **A bulk runner.**  `run_bulk` gives the fleet a queue of tasks, runs
+  them concurrently with one agent per task, bounds the run with a
+  wall-clock budget, writes the whole report to disk and returns an
+  outcome per task.  With no API key every task is reported as
+  `unconfigured`; the framework does not fabricate a result.
+* **Automatic skill installation.**  A discovery that carries a skill
+  source is submitted to the seven gates of `vqubits.evolution` and
+  installed under a version only if every gate passes.  A refusal names
+  the gate that refused it.
+* **Five MCP tools** -- `hermes_status`, `hermes_spawn`,
+  `hermes_run_bulk`, `hermes_skills` and `hermes_discoveries` -- and two
+  HTTP endpoints, `GET /hermes/status` and `POST /hermes/bulk`.
+* **An allow-list for agent tool calls.**  An agent may read and compute;
+  it may not start another bulk run, reset the server, touch storage or
+  install its own skill.
+
+### Changed
+
+* `EvolutionPipeline` accepts `skip_regression`, so a bulk run inside the
+  server does not start the whole test suite inside a two-minute call.
+  The gate is still reported, as skipped.
+* The MCP catalogue is 127 tools in 20 groups, up from 122 in 19.
+
+### Fixed
+
+* A Hermes agent is told the step budget the loop enforces.  The prompt
+  used to promise six tool calls while the loop allowed four model calls,
+  so an agent that complied ran out of steps and the task was reported as
+  failed; the default is now six model calls and the prompt states that
+  number, together with the one tool call fewer it leaves for the finish.
+  A live run against `deepseek-v4.1-flash:cloud` reproduced the old
+  failure and passes with the fix.
+
 ## [0.2.0] -- 2026-12-11
 
 ### Added
+
+* **The 0.2.0 experimental campaign.**  Forty experimental techniques, in
+  four phases, executed by the ten supervisory agents with four
+  assignments each.  Every technique records ten things -- the
+  hypothesis, the assumptions and domain, the native implementation, the
+  V-Qubit representation, the independent reference, the operations
+  completed, the peak RAM and SSD consumption, the execution time, the
+  correctness and the complexity -- plus the hypotheses that failed and
+  the limitations of the result.  Run it with
+  `python -m vqubits campaign --report docs/campaign`.
+* **The campaign report.**  Forty markdown documents, one per technique,
+  under `docs/campaign/experiments/`; the raw measurements as JSON in
+  `docs/campaign/campaign_benchmarks.json`; four SVG performance charts;
+  and a discovery board that keeps genuine discoveries, established
+  techniques, numerical observations, unproven hypotheses and defects
+  apart.
+* **`vqubits.fields`.**  Exact arithmetic in GF(p) and GF(2^k).  The
+  primality of the modulus and the irreducibility of the polynomial are
+  checked before the field is used, so a field that could not exist is
+  refused rather than silently relied upon.
+* **`vqubits.curves`.**  Elliptic curves over a prime field in affine,
+  projective and Jacobian coordinates.  Each group law was verified
+  symbolically against the affine slope with SymPy before it was written
+  down, and the three systems are checked against one another.
+* **`vqubits.invariants`.**  Conserved quadratic forms of a family of
+  linear maps, found by solving a linear system; exact consistency
+  checking of constraint systems over the rationals and over GF(2), with
+  a certificate of inconsistency; and the decomposition of expressions
+  into independently verifiable parts.
+* **A `campaign` skill**, installable with `python skills/vqubit/install.py`
+  alongside the V-Qubit skill.
+* **Three `.qrv` examples** for the campaign: `campaign_arithmetic.qrv`,
+  `campaign_superposition.qrv` and `campaign_checkpoint.qrv`.
+* **Four MCP tools** -- `campaign_techniques`, `campaign_run`,
+  `campaign_summary` and `campaign_board` -- bringing the campaign's
+  total to 122.
 
 * **Ten new V-Qubit capabilities.**
   * `algebraic` -- reversibility analysis and information-loss reporting.
@@ -54,6 +133,27 @@ uses [semantic versioning](https://semver.org/).
 
 ### Fixed
 
+* **`reincarnation` crashed when migrating a state into the symbolic
+  backend.**  The migration stored bare complex numbers where the
+  backend expects symbolic expressions, so asking the backend to
+  describe itself asked a float for its free variables and raised
+  `AttributeError`.  The migration now builds symbolic amplitudes, and it
+  refuses an entangled state rather than describing it inexactly.
+* **`verify_faithful` could not verify a symbolic state.**  It compared
+  representations by materialising them with `to_dense`, which the
+  symbolic backend refuses.  It now falls back to the backend's own
+  `evaluate`, so a migration into the symbolic backend can be verified
+  rather than refused for the want of a comparison.
+* **The `rz` rotation raised `TypeError`.**  The rotation matrix was
+  built with `math.exp` on a complex argument, which the `math` module
+  refuses; it now uses `cmath`.  The phase rotation had therefore never
+  worked.
+* **A program built from a shared template reported an empty body.**
+  `effective_body` returned only the local instructions and not the
+  template's, contradicting its own docstring, so a program instantiated
+  from a template would have executed nothing.  It now reports the
+  template's body, and a thousand units still share one body.
+
 * **`symbolic.evaluate` dropped operands of an n-ary sum or product.**
   The canonicalisation rebuilds a sum of products as a single node with
   many operands, but the evaluator and the differentiator read only the
@@ -69,14 +169,6 @@ uses [semantic versioning](https://semver.org/).
 * **A measurement that was rolled back drew a fresh random branch.**
   The engine journalled the state but not the generator's cursor.  This
   was fixed earlier and is now covered by a regression test.
-
-### Changed
-
-* The MCP server moved from a hand-rolled JSON-RPC implementation to one
-  that supports both transports, with the protocol logic separated from
-  the transport so that the same core serves both.
-
-### Fixed
 
 * **A failed audit write could mask the result of the tool it was
   recording.**  The write happened outside the guarded block, so an
@@ -103,6 +195,21 @@ uses [semantic versioning](https://semver.org/).
   comes from `PORT` and falls back to 8000, and the container health
   check uses the same variable.
 
+### Changed
+
+* The MCP server moved from a hand-rolled JSON-RPC implementation to one
+  that supports both transports, with the protocol logic separated from
+  the transport so that the same core serves both.
+
+### Notes
+
+* The campaign produced **no new mathematical result**.  The techniques
+  confirmed things the architecture already claimed, and the board
+  records them as *established* rather than as discoveries.  Its
+  genuine output is the evidence that the claims hold, the three defects
+  it exposed, and the boundary it found between a proof and a numerical
+  observation: the engine's simplifier proves the polynomial identities
+  and only *tests* the transcendental ones.
 ## [0.1.0]
 
 * The original V-Qubit package: the symbolic algebra, the state

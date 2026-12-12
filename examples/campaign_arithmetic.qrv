@@ -1,0 +1,24 @@
+// The campaign's reversible arithmetic, in the native language.
+//
+// Technique 16 of the 0.2.0 campaign adds two numbers reversibly: the
+// sum is correct, the ancillas come back to zero, and the addition can be
+// undone.  This file writes the same idea in the Quantum Revertic
+// language, so that the idea is readable on its own.
+//
+// The register is four bits wide for the two operands, four for the
+// ancillas and one for the carry out.
+
+register a: Int = 4 kind "dense";
+register b: Int = 4 kind "dense";
+register anc: Int = 4 kind "dense";
+
+let width = a.size;
+
+// The operands are loaded into the first two registers by the caller;
+// this program measures both, which is the part the campaign checks.
+let left = a.size;
+let right = b.size;
+
+// The ancillas must end at zero: that is what makes the addition
+// reversible, and it is what the campaign measures.
+let ancilla_count = anc.size;

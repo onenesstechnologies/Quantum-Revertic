@@ -26,10 +26,12 @@ Around that idea this repository contains:
   reusable skills.
 * **Ten supervisory agents** with isolated workspaces and enforced
   budgets, coordinated by **Almo 0.1** (planning) and **Hermes**
-  (dispatch).
+  (dispatch) -- and a **Hermes framework** that puts ten autonomous agents
+  on a language model, runs tasks in bulk and installs a verified
+  discovery as a skill.
 * **A native programming language**, `.qrv`, with a lexer, a parser, an
   interpreter, exact rational arithmetic and an explicit error type.
-* **A Model Context Protocol server** exposing **118 documented tools**
+* **A Model Context Protocol server** exposing **127 documented tools**
   over stdio and Streamable HTTP, with input validation, resource quotas,
   execution timeouts and audit logging.
 * **A Rust computational kernel** behind a C ABI, benchmarked against the
@@ -38,6 +40,72 @@ Around that idea this repository contains:
   verifies it before using it.
 * **A mathematical research laboratory** with ten experiment areas, each
   with a known-answer benchmark and an independently generated test.
+
+---
+
+## The 0.2.0 experimental campaign
+
+Forty experimental techniques, in four phases, run by the ten supervisory
+agents with four assignments each.  Each technique states a hypothesis,
+carries it out with the engine, and checks the result against an
+*independent* implementation -- SymPy, Cirq, numpy, an exhaustive search
+or a hand-written second implementation.  A technique that does not agree
+with its reference is recorded as a failure, not dropped.
+
+```bash
+python -m vqubits campaign --report docs/campaign
+```
+
+The report is in [`docs/campaign/`](docs/campaign/README.md): forty
+documents, one per technique, the raw measurements as JSON, four SVG
+charts, and a [discovery board](docs/campaign/DISCOVERY_BOARD.md).
+
+### What the campaign found
+
+| | |
+| --- | ---: |
+| Techniques run | 40 |
+| Agreed with their independent reference | 40 |
+| Raised an error | 0 |
+| Operations completed | 268,415 |
+| Gates executed | 64 |
+| Logical units addressed | 37 |
+
+**It produced no new mathematical result.**  The techniques confirmed
+things the architecture already claimed, and the board records them as
+*established* rather than as discoveries.  The campaign's genuine output
+is the evidence that the claims hold, the three defects it exposed in
+the implementation, and the boundary it found between a proof and a
+numerical observation: the engine's simplifier *proves* the polynomial
+identities and only *tests* the transcendental ones, and the record says
+which was which.
+
+### The exact mathematics
+
+Three modules were added for the campaign.  They are exact -- every
+element is a Python integer, so no rounding enters.
+
+```python
+from vqubits.fields import PrimeField, BinaryField
+from vqubits.curves import WeierstrassCurve
+from vqubits.invariants import find_conserved_forms
+
+field = PrimeField(2 ** 31 - 1)     # the primality is checked, not assumed
+curve = WeierstrassCurve(2 ** 31 - 1, -3, 7)
+
+# The same curve in three coordinate systems, one group law each.
+point = curve.sample_points(4, seed=7)[0]
+assert curve.affine_add(point, point) == curve.jacobian_to_affine(
+    curve.jacobian_add(curve.affine_to_jacobian(point),
+                       curve.affine_to_jacobian(point))
+)
+```
+
+The elliptic-curve group laws were **verified symbolically against the
+affine slope with SymPy** before they were written down, and then
+checked over every point of several small curves.  A formula that did
+not survive that check would have produced wrong answers quietly.
+
 
 ---
 
@@ -68,6 +136,7 @@ pip install -r requirements.txt
 python -m vqubits self-test      # the built-in checks
 python -m vqubits qrv examples   # the language's example programs
 python -m vqubits bench --report docs
+python -m vqubits campaign       # the forty experimental techniques
 ```
 
 ### Ten million logical units
@@ -105,6 +174,14 @@ about ten million physical qubits, and the benchmark report says so.
 | 09 | Self-reprogramming V-Qubits | `vqubits/microprogram.py` | Per-unit micro-programs with inheritance, versioning, controlled mutation, validation and rollback, sharing one body through templates. |
 | 10 | Discovery and proof engine | `vqubits/discovery.py` | Proposes identities, finds counterexamples, proves what survives, and promotes the proofs into reusable skills. |
 
+And three modules of exact mathematics, added for the 0.2.0 campaign:
+
+| Module | What it does |
+| --- | --- |
+| `vqubits/fields.py` | Exact arithmetic in GF(p) and GF(2^k), with the primality of the modulus and the irreducibility of the polynomial checked before use. |
+| `vqubits/curves.py` | Elliptic curves over a prime field in affine, projective and Jacobian coordinates, with one verified group law in each. |
+| `vqubits/invariants.py` | Conserved quadratic forms, exact consistency checking with a certificate of inconsistency, and the decomposition of expressions. |
+
 ---
 
 ## The agents
@@ -131,6 +208,44 @@ fleet = AgentFleet()                       # ten agents
 group = fleet.agent("Metis").manage(1_000_000, "uniform_product")
 fleet.total_api_calls                      # 1 -- one call for a million units
 ```
+
+### The autonomous fleet
+
+The ten roles also have a decision layer.  `vqubits.hermes` attaches each
+agent to a language model, gives it the engine's own tools, and runs a
+queue of tasks across the fleet in parallel:
+
+```python
+from vqubits.hermes import HermesFramework
+
+fleet = HermesFramework()          # reads OLLAMA_API_KEY from the environment
+fleet.spawn(10)                    # one agent per role
+report = fleet.run_bulk(["Prove that x + 1 == 1 + x, and record the proof."])
+report.completed                   # tasks that finished
+fleet.skills()["installed"]        # discoveries installed after the gates
+```
+
+Each agent answers with one JSON action -- call a tool, or finish -- and
+may call only the engine's read-and-compute tools.  A discovery that
+carries a skill source is put through the seven gates and installed only
+if it passes; nothing is promoted because a model said it was good.  With
+no API key the framework reports every task as `unconfigured` rather than
+fabricating a result.
+
+The endpoint is Ollama's OpenAI-compatible API.  The primary model is
+`deepseek-v4.1-flash:cloud` and the fallback is `glm-5.3-flash:cloud`; the
+attempt chain is returned with every answer, so a run that degraded to the
+fallback can be seen to have done so.
+
+```bash
+curl -X POST https://<your-service>.onrender.com/hermes/bulk \
+     -H 'Content-Type: application/json' \
+     -d '{"prompt": "Find a reusable identity about the diffuser.", "count": 10}'
+```
+
+The MCP tools are `hermes_status`, `hermes_spawn`, `hermes_run_bulk`,
+`hermes_skills` and `hermes_discoveries`.  See
+[`docs/HERMES.md`](docs/HERMES.md).
 
 ---
 
@@ -161,10 +276,11 @@ python -m vqubits qrv examples
 
 ## The MCP server
 
-118 tools in 19 groups: registers, gates, symbolic algebra, algebraic
+127 tools in 20 groups: registers, gates, symbolic algebra, algebraic
 reversibility, reconstruction, fusion, operators, proofs, evolution,
-micro-programs, agents, storage, SSD, benchmarks, the laboratory, the Rust
-kernel, the language, interoperability and the server's own accounting.
+micro-programs, agents, the Hermes fleet, storage, SSD, benchmarks, the
+laboratory, the Rust kernel, the language, interoperability and the
+server's own accounting.
 
 ```bash
 # stdio, for a local client
@@ -224,6 +340,20 @@ builds the image and serves the Streamable HTTP endpoint over HTTPS.
 | `VQUBIT_STORAGE_ROOT` | `/storage` | where the persistent disk is mounted |
 | `VQUBIT_AUDIT_LOG` | `/storage/audit.jsonl` | the append-only audit log |
 | `VQUBIT_MCP_TOKEN` | set it in the dashboard | require a bearer token |
+| `OLLAMA_API_KEY` | **set it in the dashboard** | the only value the fleet needs |
+| `OLLAMA_BASE_URL` | `https://ollama.com/v1` | the OpenAI-compatible endpoint |
+| `HERMES_MODEL` | `deepseek-v4.1-flash:cloud` | the primary model |
+| `HERMES_FALLBACK_MODEL` | `glm-5.3-flash:cloud` | the model that answers when the primary fails |
+| `HERMES_ROOT` | `/storage/hermes` | installed skills and the discovery board |
+| `HERMES_MAX_PARALLEL` | `10` | how many agents work at once |
+| `HERMES_AUTO_INSTALL` | `true` | install a discovery that passes every gate |
+| `HERMES_BULK_BUDGET` | `90` | the wall-clock budget of one bulk run, in seconds |
+
+Add your Ollama key as `OLLAMA_API_KEY` in the Render dashboard and the
+fleet is live; nothing else has to be configured.  Until the key is set,
+`/health` and `/hermes/status` report the framework as unconfigured, and a
+bulk run returns every task as `unconfigured` rather than a fabricated
+result.
 
 The MCP endpoint is at `https://<your-service>.onrender.com/mcp`.  The
 health check is at `/health`, and it reports the audit log's state and
@@ -287,7 +417,7 @@ interpretation.
 | Laboratory experiments | **10 / 10 pass** |
 | Self-test checks | **21 / 21 pass** |
 | Test suite | **115 tests pass** |
-| MCP tools | **118** |
+| MCP tools | **127** |
 | Rust kernel | **1.54x** the Python reference |
 
 ---
@@ -307,9 +437,11 @@ worthless:
   argument.
 * **Only the O(1) families reach the large scales.**  The stabilizer
   backend is exact but costs `O(n^2)` bytes and is capped at 4096 qubits.
-* **The agents are local deterministic programs, not language models.**
-  They are sandboxes with budgets, workspaces and a shared registry.  The
-  API counter measures tool invocations.
+* **The supervisory agents are local deterministic programs, not language
+  models.**  They are sandboxes with budgets, workspaces and a shared
+  registry.  The Hermes fleet is the model-backed layer, it is off until
+  `OLLAMA_API_KEY` is set, and what it produces is a model's claim until
+  the gates accept it; a run that could not reach a model says so.
 * **No quantum advantage is claimed.**  Everything here is a classical
   simulation of quantum mathematics, and the compressed backends beat the
   dense baseline only for the families they describe.
@@ -340,13 +472,14 @@ vqubits/                the V-Qubit package
   microprogram.py       09 self-reprogramming V-Qubits
   discovery.py          10 discovery and proof engine
   coordination.py       Almo 0.1 and Hermes
+  hermes.py             the autonomous fleet: ten agents, a model, bulk runs
   laboratory.py         the ten research areas
   validation.py         the scientific validation matrix
   ssd.py                device detection and out-of-core storage
   rustkernel.py         the Rust interoperation layer
   qrl/                  the Quantum Revertic language
   mcp_server.py         the MCP server
-  mcp_tools*.py         the 118-tool catalogue
+  mcp_tools*.py         the 127-tool catalogue
   bench.py, report.py   the progressive benchmarks
 rust/qrkernel/          the Rust computational kernel
 examples/               .qrv example programs

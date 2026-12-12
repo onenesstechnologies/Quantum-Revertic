@@ -213,6 +213,64 @@ def _cmd_mcp(args: argparse.Namespace) -> int:
     return 0
 
 
+
+def _cmd_campaign(args: argparse.Namespace) -> int:
+    """Run the forty experimental techniques and write the report."""
+    from .campaign import TECHNIQUES
+    from .campaign.report import write_campaign
+    from .campaign.runner import CampaignRunner
+
+    techniques = list(TECHNIQUES)
+    if getattr(args, "technique", None):
+        wanted = set(int(value) for value in args.technique)
+        techniques = [t for t in techniques if t.number in wanted]
+        if not techniques:
+            print("error: no technique matched", file=sys.stderr)
+            return 2
+    if getattr(args, "phase", None):
+        phase = int(args.phase)
+        techniques = [t for t in techniques if t.phase == phase]
+        if not techniques:
+            print("error: no technique matched that phase", file=sys.stderr)
+            return 2
+
+    runner = CampaignRunner(
+        techniques,
+        seed=int(args.seed),
+        storage_root=args.storage,
+        cache_bytes=int(args.cache_bytes),
+    )
+    results = runner.run_all()
+    summary = runner.summary()
+    paths = write_campaign(results, summary, args.report)
+
+    if args.json:
+        _print(
+            {
+                "summary": summary,
+                "results": [result.describe() for result in results],
+                "report": {key: str(value) for key, value in paths.items()},
+            }
+        )
+    else:
+        print(
+            f"{summary['passed']}/{summary['total']} techniques agreed with "
+            "their independent reference"
+        )
+        for result in results:
+            mark = "ok  " if result.passed else "FAIL"
+            print(
+                f"  {mark} {result.technique.number:02d} "
+                f"{result.technique.slug:<32} {result.agent:<14} "
+                f"{result.outcome.status}"
+            )
+            if result.error:
+                print(f"        {result.error}")
+        print()
+        print(f"report written to {paths['index']}")
+    return 0 if summary["failed"] == 0 else 1
+
+
 def _cmd_verify_skill(args: argparse.Namespace) -> int:
     """Run every example from the installed skill."""
     from .verify_skill import main as verify
@@ -309,6 +367,27 @@ def build_parser() -> argparse.ArgumentParser:
         ),
     )
     mcp.set_defaults(func=_cmd_mcp)
+
+
+    campaign = subparsers.add_parser(
+        "campaign",
+        help="run the forty experimental techniques and write the report",
+    )
+    campaign.add_argument(
+        "--report", default="docs/campaign", help="where to write the report"
+    )
+    campaign.add_argument(
+        "--technique", nargs="*", help="run only these technique numbers"
+    )
+    campaign.add_argument(
+        "--phase", type=int, default=None, help="run only this phase"
+    )
+    campaign.add_argument(
+        "--seed", type=int, default=20261211, help="the experiment seed"
+    )
+    campaign.add_argument("--storage", default=None, help="the storage root")
+    campaign.add_argument("--cache-bytes", type=int, default=64 * 1024 * 1024)
+    campaign.set_defaults(func=_cmd_campaign)
 
     verify = subparsers.add_parser(
         "verify-skill", help="run every example from the installed skill"

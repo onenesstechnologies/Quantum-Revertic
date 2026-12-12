@@ -393,6 +393,63 @@ def _check_storage_and_evolution() -> List[Check]:
     return checks
 
 
+def _check_campaign() -> List[Check]:
+    """Check the campaign layer: its shape, and a sample of its techniques."""
+    from .campaign import TECHNIQUES
+    from .campaign.context import Context
+    from .campaign.runner import ASSIGNMENTS
+
+    checks: List[Check] = []
+
+    check = Check("campaign: forty techniques in four phases")
+    try:
+        numbers = [technique.number for technique in TECHNIQUES]
+        phases = {technique.phase for technique in TECHNIQUES}
+        check.record(
+            len(TECHNIQUES) == 40
+            and numbers == list(range(1, 41))
+            and phases == {1, 2, 3, 4},
+            f"{len(TECHNIQUES)} techniques, phases {sorted(phases)}",
+        )
+    except Exception as exc:
+        check.record(False, f"{type(exc).__name__}: {exc}")
+    checks.append(check)
+
+    check = Check("campaign: each agent is given four techniques")
+    try:
+        assigned = sorted(
+            number for numbers in ASSIGNMENTS.values() for number in numbers
+        )
+        check.record(
+            len(ASSIGNMENTS) == 10
+            and assigned == list(range(1, 41))
+            and all(len(n) == 4 for n in ASSIGNMENTS.values()),
+            f"{len(ASSIGNMENTS)} agents, {len(assigned)} techniques assigned",
+        )
+    except Exception as exc:
+        check.record(False, f"{type(exc).__name__}: {exc}")
+    checks.append(check)
+
+    # A sample from each phase, so that the self-test exercises the
+    # campaign's arithmetic without taking as long as the whole run.
+    for number in (1, 12, 23, 40):
+        check = Check(f"campaign: technique {number} agrees with its reference")
+        try:
+            technique = next(t for t in TECHNIQUES if t.number == number)
+            outcome = technique.run(
+                Context(seed=20261211, number=number, slug=technique.slug)
+            )
+            check.record(
+                bool(outcome.correctness),
+                f"{technique.slug}: {outcome.status}",
+            )
+        except Exception as exc:
+            check.record(False, f"{type(exc).__name__}: {exc}")
+        checks.append(check)
+
+    return checks
+
+
 def run_self_test() -> Dict[str, Any]:
     """Run every check and summarise the result."""
     import time
@@ -406,6 +463,7 @@ def run_self_test() -> Dict[str, Any]:
         _check_engine,
         _check_agents_and_fusion,
         _check_storage_and_evolution,
+        _check_campaign,
     ):
         checks.extend(group())
     passed = sum(1 for c in checks if c.passed)

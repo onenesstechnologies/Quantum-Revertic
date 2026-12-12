@@ -137,7 +137,18 @@ class MicroProgram:
     current_version: int = 0
 
     def effective_body(self) -> List[Dict[str, Any]]:
-        """The full instruction sequence, template included."""
+        """The full instruction sequence, template included.
+
+        A program built from a template holds only the instructions
+        that differ from it, so the template's own body has to be
+        recovered from the version the program was instantiated from.
+        The current version's body is the authoritative answer, because
+        a mutation replaces it with the whole body.
+        """
+        if self.template is not None and self.versions:
+            for version in self.versions:
+                if version.version == self.current_version:
+                    return list(version.body)
         return list(self.body)
 
     def describe(self) -> Dict[str, Any]:

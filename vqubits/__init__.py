@@ -30,8 +30,23 @@ The modules here are:
 ``program``
     Agent-to-algorithm transformation: symbolic, reversible, graph and
     V-Qubit instruction views of one program.
+``fields``
+    Exact arithmetic in GF(p) and GF(2^k), with the primality of the
+    modulus and the irreducibility of the polynomial checked.
+``curves``
+    Elliptic curves over a prime field, in affine, projective and
+    Jacobian coordinates, with one group law in each.
+``invariants``
+    Conserved quadratic forms, exact consistency checking of constraint
+    systems, and the decomposition of expressions.
+``campaign``
+    The 0.2.0 experimental campaign: forty techniques in four phases,
+    each with a hypothesis, an independent reference and a measured
+    verdict.
 ``agents``
     The ten supervisory agents with isolated workspaces and resource limits.
+``hermes``
+    The autonomous fleet: ten agents on a language model, working in bulk.
 ``evolution``
     The seven-gate self-programming pipeline and the discovery board.
 ``mcp``
@@ -46,7 +61,7 @@ that compresses, dramatically; for arbitrary states, not at all.
 
 from __future__ import annotations
 
-__version__ = "0.1.0"
+__version__ = "0.2.0"
 __license__ = "MIT"
 
 from .errors import (
