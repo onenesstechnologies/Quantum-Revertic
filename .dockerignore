@@ -1,0 +1,44 @@
+# The build context for the Quantum Revertic image.
+#
+# Only the files the image actually needs are sent to the daemon.  The Rust
+# build directory is the important one: it is large, it is platform specific,
+# and the image compiles the kernel from source in the builder stage, so a
+# copy of it would only slow the build down and can contain stale artifacts.
+
+# Rust build output -- recompiled inside the image.
+rust/**/target/
+**/*.rs.bk
+
+# Python caches and build artefacts.
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+build/
+dist/
+
+# Version control and CI.
+.git/
+.gitignore
+.github/
+.vscode/
+.idea/
+
+# Test sources, which the image does not carry.
+tests/
+
+# Scratch files from development sessions.
+_*.txt
+_*.py
+_*.md
+_*.json
+_*.log
+*.tmp
+*.bak
+
+# Local environment and secrets.
+.env
+.env.*
+!.env.example

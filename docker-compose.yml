@@ -17,8 +17,14 @@ services:
     container_name: quantum-revertic
     restart: unless-stopped
     ports:
-      - "8000:8000"
+      # The published port follows the container's own port, so the two
+      # cannot drift apart.  Override PORT to move the service.
+      - "${PORT:-8000}:${PORT:-8000}"
     environment:
+      # The server reads PORT and binds to it, which is what lets the same
+      # image serve a local Compose stack and a hosted deployment that
+      # assigns its own port.
+      PORT: "${PORT:-8000}"
       # The server is open unless a token is set.  Set VQUBIT_MCP_TOKEN to
       # require a bearer token.
       VQUBIT_MCP_TOKEN: "${VQUBIT_MCP_TOKEN:-}"
@@ -33,7 +39,7 @@ services:
         - CMD
         - python
         - -c
-        - "import urllib.request,sys; sys.exit(0 if urllib.request.urlopen('http://127.0.0.1:8000/health', timeout=4).status == 200 else 1)"
+        - "import os,sys,urllib.request; port=os.environ.get('PORT','8000'); sys.exit(0 if urllib.request.urlopen('http://127.0.0.1:'+port+'/health', timeout=4).status == 200 else 1)"
       interval: 30s
       timeout: 5s
       retries: 3

@@ -32,6 +32,32 @@ project calls for an open-source deployment with no authentication
 requirement.  The mechanism is implemented and is one environment variable
 away from being enforced.
 
+### The audit log cannot hide a result
+
+Every call is recorded exactly once: successful, failed, timed-out and
+addressed to a tool that does not exist alike.  A timeout is recorded
+because a timeout is exactly the kind of event the log exists to capture,
+and so is a call for a missing tool, because a log that recorded only the
+calls it could serve would understate what the server was asked to do.
+
+A write that fails is **counted and reported, not raised**.  The reason is
+that an unwritable audit file must not change the answer a client gets: a
+successful call stays successful, and a failing call keeps its own error
+rather than being replaced by an audit error.  The failure is visible in
+`GET /health` under `audit.write_failures`, so it is reported rather than
+hidden.
+
+For the same reason, a log path that cannot be prepared falls back to the
+system temporary directory and says so in `audit.fallback_reason`.  A
+hosted deployment mounts its persistent disk as a filesystem the container's
+own user may not own; refusing to start because of that would serve
+nobody.  The report names the path actually in use, so a deployment never
+claims an audit trail it is not keeping.
+
+When *neither* path can be prepared there is nowhere left to write the
+log, and the server refuses to start with an `AuditError` rather than
+serving clients behind a log it cannot keep.
+
 ### Input validation is strict
 
 A call with an argument the tool does not declare is **rejected**, not
@@ -63,6 +89,11 @@ would escape that directory is refused rather than normalised.  The
 external SSD is detected through the operating system and verified before
 use.  **Nothing is ever formatted, and no file outside the storage root is
 read or written.**
+
+A storage root that cannot be prepared falls back to the system temporary
+directory and reports the fallback in `storage.root_fallback_reason`, with
+`storage.persistent` saying whether state survives a restart.  The report
+never claims a persistence the deployment does not have.
 
 ### The Rust kernel
 

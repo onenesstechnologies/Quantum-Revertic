@@ -76,6 +76,33 @@ uses [semantic versioning](https://semver.org/).
   that supports both transports, with the protocol logic separated from
   the transport so that the same core serves both.
 
+### Fixed
+
+* **A failed audit write could mask the result of the tool it was
+  recording.**  The write happened outside the guarded block, so an
+  unwritable log turned a successful call into an error and replaced the
+  error of a failing one with an audit error.  A write that fails is now
+  counted and reported in `GET /health` under `audit.write_failures`, and
+  the call keeps its own outcome.
+* **A timeout was never audited.**  The audit entry was written after the
+  guarded block, which a timeout skipped entirely, so the log understated
+  the load the server was under.  Every call is now recorded exactly once
+  from a `finally` clause, whatever its outcome: success, failure,
+  timeout and a call for a tool that does not exist.
+* **The server could not start on a disk it did not own.**  A hosted
+  deployment mounts its persistent disk as a filesystem the container's own
+  user may not own.  The audit log and the storage root now fall back to
+  the system temporary directory and report the fallback in `GET /health`
+  under `audit.fallback_reason` and `storage.root_fallback_reason`, so a
+  deployment never claims a persistence or an audit trail it does not have.
+  When neither path can be prepared, the server refuses to start with an
+  `AuditError` rather than serving clients behind a log it cannot keep.
+* **The server bound to a fixed port.**  It ignored the `PORT`
+  environment variable, so a deployment that forwarded traffic to the
+  port Render assigns (10000 by default) was unreachable.  The port now
+  comes from `PORT` and falls back to 8000, and the container health
+  check uses the same variable.
+
 ## [0.1.0]
 
 * The original V-Qubit package: the symbolic algebra, the state

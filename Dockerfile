@@ -13,19 +13,30 @@
 # ---------------------------------------------------------------------------
 FROM rust:1.99-slim AS kernel
 
-WORKDIR /build
-COPY rust/qrkernel/Cargo.toml rust/qrkernel/Cargo.toml
-COPY rust/qrkernel/src rust/qrkernel/src
+WORKDIR /build/qrkernel
+COPY rust/qrkernel/Cargo.toml rust/qrkernel/Cargo.lock ./
+COPY rust/qrkernel/src ./src
 
 # The kernel has no external dependencies, so the build needs no network.
-RUN cd qrkernel \
-    && cargo build --release --offline \
+#
+# The lock file is copied so that the offline build is reproducible, and the
+# manifest is copied before the sources so that the dependency layer is
+# cached independently of the source changes.
+#
+# The copy step collects whichever shared library this platform produced.
+# It fails the build when no library was produced at all: an earlier version
+# of this file hid that failure behind ``|| true``, and the image then
+# failed much later, at the ``COPY --from=kernel`` step, with an error that
+# pointed at the copy rather than at the build that had actually failed.
+RUN cargo build --release --offline \
     && cargo test --release --offline \
     && mkdir -p /out \
-    && cp target/release/libqrkernel.so /out/ 2>/dev/null || true \
-    && cp target/release/qrkernel.so /out/ 2>/dev/null || true \
-    && cp target/release/libqrkernel.dylib /out/ 2>/dev/null || true \
-    && cp target/release/qrkernel.dll /out/ 2>/dev/null || true
+    && for lib in target/release/libqrkernel.so target/release/qrkernel.so \
+                target/release/libqrkernel.dylib target/release/qrkernel.dll; do \
+         if [ -f "$lib" ]; then cp "$lib" /out/; fi; \
+       done \
+    && test -n "$(ls -A /out)" \
+    && ls -l /out
 
 # ---------------------------------------------------------------------------
 # Stage 2: the Python runtime
@@ -38,8 +49,7 @@ LABEL org.opencontainers.image.licenses="MIT"
 
 ENV PYTHONUNBUFFERED=1 \
     PYTHONDONTWRITEBYTECODE=1 \
-    VQUBIT_STORAGE_ROOT=/storage \
-    PORT=8000
+    VQUBIT_STORAGE_ROOT=/storage
 
 WORKDIR /app
 
@@ -65,7 +75,12 @@ USER vqubits
 EXPOSE 8000
 
 HEALTHCHECK --interval=30s --timeout=5s --start-period=10s --retries=3 \
-    CMD python -c "import urllib.request,sys; \
-sys.exit(0 if urllib.request.urlopen('http://127.0.0.1:8000/health', timeout=4).status == 200 else 1)"
+    CMD python -c "import os,sys,urllib.request; \
+    port=os.environ.get('PORT','8000'); \
+sys.exit(0 if urllib.request.urlopen('http://127.0.0.1:'+port+'/health', timeout=4).status == 200 else 1)"
 
-CMD ["python", "-m", "vqubits", "mcp", "--http", "--host", "0.0.0.0", "--port", "8000"]
+# The port is deliberately not passed on the command line: the server falls
+# back to the PORT environment variable, which Render sets to 10000 and
+# forwards traffic to.  Binding to a fixed 8000 would leave the service
+# unreachable behind Render's proxy.
+CMD ["python", "-m", "vqubits", "mcp", "--http", "--host", "0.0.0.0"]

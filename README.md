@@ -171,14 +171,17 @@ kernel, the language, interoperability and the server's own accounting.
 python -m vqubits mcp
 
 # Streamable HTTP, for a hosted deployment
-python -m vqubits mcp --http --host 0.0.0.0 --port 8000
+python -m vqubits mcp --http --host 0.0.0.0
 ```
 
 The server is **open by default** -- which is what an open-source public
 deployment wants.  Set `VQUBIT_MCP_TOKEN` to require a bearer token.
 
 Every call is validated against its JSON schema, capped by a resource
-quota, run under a time limit, and written to an audit log.
+quota, run under a time limit, and written to an audit log.  **Every** call
+is written, whatever its outcome -- success, failure, timeout and an
+unknown tool alike -- and a log that cannot be written never changes the
+answer the client receives.  See [`SECURITY.md`](SECURITY.md).
 
 ### Client configuration
 
@@ -206,10 +209,27 @@ docker compose up -d
 curl http://localhost:8000/health
 ```
 
+The server binds to the port in the `PORT` environment variable and falls
+back to 8000, so the same image serves a local Compose stack and a hosted
+platform that assigns its own port.
+
 ### Render
 
 The repository ships a [`render.yaml`](render.yaml) blueprint.  Render
 builds the image and serves the Streamable HTTP endpoint over HTTPS.
+
+| Variable | Value | Purpose |
+| --- | --- | --- |
+| `PORT` | set by Render | the port the server binds to and Render forwards to |
+| `VQUBIT_STORAGE_ROOT` | `/storage` | where the persistent disk is mounted |
+| `VQUBIT_AUDIT_LOG` | `/storage/audit.jsonl` | the append-only audit log |
+| `VQUBIT_MCP_TOKEN` | set it in the dashboard | require a bearer token |
+
+The MCP endpoint is at `https://<your-service>.onrender.com/mcp`.  The
+health check is at `/health`, and it reports the audit log's state and
+whether the storage root is persistent -- a disk the container does not own
+pushes both into a temporary directory, and `/health` says so rather than
+letting the deployment claim a persistence it does not have.
 
 ### The external SSD
 

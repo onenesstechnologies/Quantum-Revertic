@@ -84,12 +84,24 @@ class BlockInfo:
 
 
 def _device_kind(root: Path) -> Tuple[str, bool]:
-    """Classify a path as a drive letter or a plain directory."""
+    """Classify a path as a drive letter, a mount point or a plain directory.
+
+    A mount point is what a hosted deployment gets: Render attaches its
+    persistent disk as a filesystem mounted at a path.  That is not an
+    external SSD in the sense the architecture means, so ``is_external``
+    stays false -- the second element of the tuple reports that honestly --
+    but the kind says where the bytes actually live.
+    """
     text = str(root).lower()
     if root.drive and text.startswith(root.drive.lower()):
         # On Windows a drive letter is the only reliable hint available
         # without querying the device manager.
         return "drive", False
+    try:
+        if os.path.ismount(str(root)):
+            return "mount", False
+    except OSError:
+        pass
     return "directory", False
 
 
@@ -102,8 +114,9 @@ class StorageManager:
         cache_bytes: int = 64 * 1024 * 1024,
         compression: str = "zlib",
     ) -> None:
-        self.root = Path(root) if root is not None else self._default_root()
-        self.root.mkdir(parents=True, exist_ok=True)
+        requested = Path(root) if root is not None else self._default_root()
+        self.requested_root = requested
+        self.root, self.root_fallback_reason = self._prepare_root(requested)
         self.cache_bytes = int(cache_bytes)
         self.compression = compression
         self._cache: "OrderedDict[str, np.ndarray]" = OrderedDict()
@@ -117,6 +130,33 @@ class StorageManager:
             free_bytes=self._free_bytes(self.root),
             is_external=external,
         )
+
+    @staticmethod
+    def _prepare_root(requested: Path) -> Tuple[Path, str]:
+        """Return a usable storage root, and say so when it is not the one asked for.
+
+        A hosted deployment mounts its persistent disk as a filesystem the
+        container's own user may not own.  Creating the root would then fail
+        with a permission error, and a server that cannot start serves
+        nobody, so the manager falls back to the system temporary directory
+        and reports the fallback.  The report says which root is in use, so
+        the deployment never claims a persistence it does not have.
+        """
+        try:
+            requested.mkdir(parents=True, exist_ok=True)
+            return requested, ""
+        except OSError as exc:
+            fallback = Path(tempfile.gettempdir()) / "vqubits-storage"
+            try:
+                fallback.mkdir(parents=True, exist_ok=True)
+            except OSError:
+                # Nothing else is left to try; the original error is the
+                # honest one to report.
+                raise
+            return fallback, (
+                f"the storage root {requested} could not be prepared ({exc}); "
+                f"{fallback} is used instead, so state does not survive a restart"
+            )
 
     # -- device ------------------------------------------------------------
     @staticmethod
@@ -313,6 +353,9 @@ class StorageManager:
             logical += info.nbytes
         return {
             "root": str(self.root),
+            "requested_root": str(self.requested_root),
+            "root_fallback_reason": self.root_fallback_reason,
+            "persistent": not self.root_fallback_reason,
             "device": self._device.describe(),
             "blocks": len(self._blocks),
             "logical_bytes": logical,

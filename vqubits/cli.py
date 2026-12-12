@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import sys
 from pathlib import Path
 from typing import Any, Dict, Optional, Sequence
@@ -35,6 +36,25 @@ def _print(payload: Any, as_json: bool = True) -> None:
         print(json.dumps(payload, indent=2, sort_keys=True, default=str))
     else:
         print(payload)
+
+
+def _default_port() -> int:
+    """The port the HTTP transport binds to when none is given.
+
+    A hosted platform publishes the port it forwards traffic to in the
+    ``PORT`` environment variable -- Render sets it to 10000 by default.
+    Binding to a fixed port instead means the platform either fails to
+    detect the service or routes traffic to the wrong place, so the
+    environment variable is honoured first and 8000 is the local fallback.
+    """
+    raw = os.environ.get("PORT", "").strip()
+    if not raw:
+        return 8000
+    try:
+        port = int(raw)
+    except ValueError:
+        return 8000
+    return port if 1 <= port <= 65535 else 8000
 
 
 def _cmd_self_test(args: argparse.Namespace) -> int:
@@ -277,7 +297,17 @@ def build_parser() -> argparse.ArgumentParser:
         help="serve over Streamable HTTP instead of stdio",
     )
     mcp.add_argument("--host", default="127.0.0.1", help="the HTTP bind address")
-    mcp.add_argument("--port", type=int, default=8000, help="the HTTP port")
+    mcp.add_argument(
+        "--port",
+        type=int,
+        default=_default_port(),
+        help=(
+            "the HTTP port; defaults to the PORT environment variable when it "
+            "is set, and to 8000 otherwise.  Render sets PORT to 10000 by "
+            "default and forwards traffic to that port, so a hosted "
+            "deployment needs the environment variable to be honoured"
+        ),
+    )
     mcp.set_defaults(func=_cmd_mcp)
 
     verify = subparsers.add_parser(

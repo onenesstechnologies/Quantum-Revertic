@@ -43,6 +43,7 @@ from __future__ import annotations
 import json
 import os
 import sys
+import tempfile
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor, TimeoutError as FutureTimeout
@@ -98,21 +99,59 @@ SERVER_INFO = {"name": "quantum-revertic-vqubits", "version": "0.2.0"}
 
 
 class AuditLog:
-    """An append-only record of every call the server handled."""
+    """An append-only record of every call the server handled.
+
+    The log is prepared at construction time, and a directory that cannot be
+    prepared is not fatal: the log falls back to the system temporary
+    directory and says so in :meth:`describe`.  A hosted deployment mounts
+    its storage as a volume that the container's own user may not own, and
+    a server that refuses to start because of that serves nobody.  The
+    fallback is reported rather than hidden, in the same spirit as the
+    storage manager reporting that no external SSD was present.
+
+    A write that fails is counted and reported, and it does not replace the
+    outcome of the call it was recording: a successful call stays
+    successful, and a failing call keeps its own error.
+    """
 
     def __init__(self, path: Optional[os.PathLike] = None) -> None:
-        self.path = (
+        requested = (
             Path(path)
             if path is not None
-            else Path(os.environ.get("VQUBIT_AUDIT_LOG", "")) if os.environ.get("VQUBIT_AUDIT_LOG") else None
+            else Path(os.environ["VQUBIT_AUDIT_LOG"])
+            if os.environ.get("VQUBIT_AUDIT_LOG")
+            else None
         )
-        if self.path is None:
-            import tempfile
-
-            self.path = Path(tempfile.gettempdir()) / "vqubits-mcp-audit.jsonl"
-        self.path.parent.mkdir(parents=True, exist_ok=True)
+        if requested is None:
+            requested = Path(tempfile.gettempdir()) / "vqubits-mcp-audit.jsonl"
+        self.requested_path = requested
+        self.fallback_reason = ""
+        try:
+            requested.parent.mkdir(parents=True, exist_ok=True)
+            self.path = requested
+        except OSError as exc:
+            fallback = Path(tempfile.gettempdir()) / "vqubits-mcp-audit.jsonl"
+            try:
+                fallback.parent.mkdir(parents=True, exist_ok=True)
+            except OSError as fallback_exc:
+                # Neither the requested path nor the temporary directory can
+                # be prepared.  There is nowhere left to write the log, and a
+                # server that claims to audit its calls without being able to
+                # write the audit is worse than one that refuses to start.
+                raise AuditError(
+                    f"the audit log at {requested} could not be prepared ({exc}) "
+                    f"and the fallback at {fallback} could not be prepared "
+                    f"either ({fallback_exc})"
+                ) from fallback_exc
+            self.path = fallback
+            self.fallback_reason = (
+                f"the audit log at {requested} could not be prepared ({exc}); "
+                f"entries are written to {fallback} instead"
+            )
         self._lock = threading.Lock()
         self.entries: List[Dict[str, Any]] = []
+        self.write_failures = 0
+        self.last_write_error = ""
 
     def record(
         self,
@@ -134,8 +173,15 @@ class AuditLog:
             try:
                 with self.path.open("a", encoding="utf-8") as handle:
                     handle.write(json.dumps(entry, sort_keys=True, default=str) + "\n")
-            except OSError as exc:
-                raise AuditError(f"the audit log could not be written: {exc}") from exc
+            except Exception as exc:
+                # The entry is kept in memory and the failure is counted and
+                # reported, but the call it records keeps its own outcome: an
+                # unwritable log must not turn a successful call into a
+                # failure or hide the error of a failing one.  Every
+                # exception is caught, not only OSError, because the promise
+                # is absolute: the log cannot break the tool.
+                self.write_failures += 1
+                self.last_write_error = f"{type(exc).__name__}: {exc}"
         return entry
 
     def recent(self, limit: int = 50) -> List[Dict[str, Any]]:
@@ -146,8 +192,17 @@ class AuditLog:
         with self._lock:
             return {
                 "path": str(self.path),
+                "requested_path": str(self.requested_path),
+                "fallback_reason": self.fallback_reason,
                 "entries": len(self.entries),
                 "failures": sum(1 for e in self.entries if e["status"] != "ok"),
+                "write_failures": self.write_failures,
+                "last_write_error": self.last_write_error,
+                "note": (
+                    "the log is append-only JSON lines; a write that fails is "
+                    "counted here rather than raised, so that an unwritable "
+                    "log never replaces the outcome of the call it records"
+                ),
             }
 
 
@@ -357,16 +412,28 @@ class ToolRegistry:
         ]
 
     def call(self, name: str, arguments: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
-        """Run one tool, with every guard applied."""
+        """Run one tool, with every guard applied.
+
+        Every call is audited exactly once, whatever its outcome: success,
+        failure, timeout and an unknown tool alike.  The audit entry is
+        written from the ``finally`` clause so that a timeout is recorded
+        too -- a timeout is precisely the kind of event the log exists to
+        capture, and leaving it out would make the log understate the load
+        the server was under.
+        """
         arguments = dict(arguments or {})
-        tool = self._by_name.get(name)
-        if tool is None:
-            raise VQubitError(f"no tool named {name!r}")
 
         started = time.perf_counter()
         status = "ok"
         detail: Dict[str, Any] = {}
         try:
+            # The lookup is inside the audited block on purpose: a call for a
+            # tool that does not exist is still a call, and a log that
+            # recorded only the successful lookups would understate what the
+            # server was asked to do.
+            tool = self._by_name.get(name)
+            if tool is None:
+                raise VQubitError(f"no tool named {name!r}")
             self.quotas.check_rate()
             validate_arguments(tool["inputSchema"], arguments)
             self.quotas.check_units(arguments, self.context.pool.total_units)
@@ -380,6 +447,9 @@ class ToolRegistry:
             detail["result_bytes"] = len(payload)
         except FutureTimeout:
             status = "timeout"
+            detail["error"] = (
+                f"the call exceeded its {self.quotas.max_seconds_per_call} second limit"
+            )
             raise QuotaExceeded(
                 f"the tool {name!r} exceeded its {self.quotas.max_seconds_per_call} "
                 "second limit"
@@ -387,11 +457,16 @@ class ToolRegistry:
         except Exception as exc:
             status = "error"
             detail["error"] = f"{type(exc).__name__}: {exc}"
-            self.audit.record(name, status, time.perf_counter() - started, detail)
             raise
         finally:
-            if status == "ok":
+            # The audit write is contained here.  ``record`` never raises --
+            # it counts a failed write and reports it -- and the guard below
+            # is the last line of defence: the audit must not replace the
+            # outcome of the call it is recording.
+            try:
                 self.audit.record(name, status, time.perf_counter() - started, detail)
+            except Exception:  # pragma: no cover -- defensive
+                pass
         self.context.note_call()
         return result
 
@@ -569,7 +644,14 @@ def create_app(
 
     @app.get("/health")
     async def health() -> Dict[str, Any]:
-        """The health of the server, used by the container health check."""
+        """The health of the server, used by the container health check.
+
+        The storage root is reported next to the audit log because both can
+        silently degrade on a hosted deployment: a disk the container's user
+        does not own pushes the storage root and the audit log into a
+        temporary directory.  A health check that stayed silent about that
+        would let the deployment claim a persistence it does not have.
+        """
         return {
             "status": "ok",
             "server": SERVER_INFO,
@@ -578,6 +660,7 @@ def create_app(
             "quotas": server.registry.quotas.describe(),
             "tools": len(server.registry.tools),
             "audit": server.registry.audit.describe(),
+            "storage": server.registry.context.storage.usage(),
         }
 
     @app.get("/tools")

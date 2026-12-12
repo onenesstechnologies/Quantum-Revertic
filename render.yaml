@@ -7,6 +7,12 @@
 # The service is public and the server is open by default, which is what an
 # open-source deployment wants.  Set VQUBIT_MCP_TOKEN as a secret to require
 # a bearer token.
+#
+# The port is not set here on purpose.  Render publishes the port it forwards
+# traffic to in the PORT environment variable -- 10000 by default -- and the
+# server binds to that variable, so the service follows whatever Render
+# assigns it.  A hard-coded port in the image would leave the service
+# unreachable behind Render's proxy.
 
 services:
   - type: web
@@ -14,14 +20,24 @@ services:
     runtime: docker
     dockerfilePath: ./Dockerfile
     dockerContext: .
-    plan: starter
+    # The smallest paid plan.  A persistent disk requires a paid plan, so
+    # the free plan cannot carry the disk declared below.
+    plan: 0.5c-512mb
+    # The MCP server answers GET /health with its status, its tool count and
+    # its quota and audit state.
     healthCheckPath: /health
-    autoDeploy: true
+    autoDeployTrigger: commit
     envVars:
+      # The persistent disk is mounted here, so the storage root and the
+      # audit log survive a deploy.  If the disk cannot be written, both
+      # fall back to a temporary directory and say so in /health rather
+      # than failing silently.
       - key: VQUBIT_STORAGE_ROOT
         value: /storage
       - key: VQUBIT_AUDIT_LOG
         value: /storage/audit.jsonl
+      # Set this in the dashboard to require a bearer token.  With no token
+      # the server is open, which suits a public open-source deployment.
       - key: VQUBIT_MCP_TOKEN
         sync: false
     disk:
